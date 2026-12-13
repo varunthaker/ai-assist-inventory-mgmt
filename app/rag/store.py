@@ -8,7 +8,7 @@ import json
 from collections import defaultdict
 
 from app.db import get_supabase
-from app.rag.chunking import Chunk
+from app.rag.types import Chunk
 
 TABLE = "sop_documents"
 

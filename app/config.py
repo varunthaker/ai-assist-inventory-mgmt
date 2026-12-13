@@ -56,13 +56,6 @@ class Settings:
     # CORS the browser blocks a page on another port from reading responses.
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
 
-    # Where the agent connects to the MCP server. It is mounted in this same
-    # app, so this is our own /mcp; point it elsewhere to use a remote server.
-    mcp_server_url: str = "http://127.0.0.1:8000/mcp"
-    # Extra hostnames allowed to reach /mcp, e.g. an ngrok domain. Localhost is
-    # always allowed; any other Host header gets 421 (DNS-rebinding protection).
-    mcp_allowed_hosts: tuple[str, ...] = ()
-
     def validate(self) -> None:
         """Raise a clear error if required credentials are missing."""
         missing = [
@@ -116,9 +109,5 @@ settings = Settings(
         o.strip()
         for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
         if o.strip()
-    ),
-    mcp_server_url=os.getenv("MCP_SERVER_URL", "http://127.0.0.1:8000/mcp"),
-    mcp_allowed_hosts=tuple(
-        h.strip() for h in os.getenv("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()
     ),
 )

@@ -1,14 +1,16 @@
 # Requirements
 
 AI Warehouse Inventory Assistant: an agent that answers inventory questions and
-takes procurement actions by combining **MCP tools** (structured lookups and
+takes procurement actions by combining **tools** (structured lookups and
 actions on Postgres) with **RAG** (similarity search over procurement policy
 documents). Built in two parts.
 
-## Part 1 — MCP tools (structured data)
+## Part 1 — Tools (structured data)
 
-Tools on the MCP server, backed by the existing Supabase tables
-(`suppliers`, `products`, `purchase_orders`).
+Plain Python functions in `app/tools/`, grouped by permission (read, policy,
+write), backed by the Supabase tables (`suppliers`, `products`,
+`purchase_orders`). MCP was used here first and removed on 2026-12-13: only
+our own agents call the tools, so the extra server hop was not needed.
 
 | Tool | Input | Returns | Status |
 |---|---|---|---|
@@ -22,7 +24,6 @@ Rules:
 - `create_purchase_order` is the only write. It rejects unknown SKUs,
   non-positive quantities, and quantities below the supplier's `min_order_qty`.
 - The agent only creates an order when the user explicitly asks for one.
-- `/mcp` has no auth yet. Add it before exposing write tools publicly (ngrok).
 
 ## Part 2 — Vector DB / RAG (procurement policy)
 
@@ -58,10 +59,18 @@ How it is built:
   server (`CORS_ORIGINS`). Frontend: plain React (no CopilotKit / AG-UI).
 - ~~Conversation memory~~ — **done (in RAM)**: `/chat` takes/returns
   `conversation_id`; LangGraph `InMemorySaver`. Keeps the last 10 questions
-  (`MAX_QUESTIONS` in `agent.py`) with their answers/tool calls. Lost on
+  (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers/tool calls. Lost on
   restart. Later maybe: persist in Supabase, summarise long histories.
-- Auth on `/mcp`, `/chat`, `/documents` — **deferred, maybe not needed**: the
+- Auth on `/chat`, `/documents` — **deferred, maybe not needed**: the
   project runs locally. Required only if exposed publicly (e.g. ngrok).
 - React frontend — **separate repository**. Consumes `POST /chat`
   (`conversation_id`, `tool_calls`) and the `/documents` endpoints; this repo's
   `CORS_ORIGINS` must include its dev-server origin.
+
+## Next — demand to purchasing (multi-agent)
+
+Plan: forecast → replenishment plan → policy review → human approval →
+purchase order, with an orchestrator, forecasting agent, replenishment planner
+and order review agent. Step 1 (remove MCP, tools grouped by permission) is
+done. Next: the database changes (`sales_history`, `forecasts`, purchase order
+statuses).

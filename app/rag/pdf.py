@@ -6,16 +6,11 @@ record which page each chunk came from, for citations like "policy.pdf p. 4".
 
 import io
 import re
-from dataclasses import dataclass
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-
-@dataclass(frozen=True)
-class Page:
-    number: int  # 1-based, as a person would cite it
-    text: str
+from app.rag.types import Page
 
 
 def _clean(text: str) -> str:

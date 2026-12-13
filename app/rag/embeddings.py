@@ -5,23 +5,16 @@ vectors from different models are not comparable. That is why the model and
 its dimension live in config and are checked here.
 """
 
-from dataclasses import dataclass
 from functools import lru_cache
 
 from openai import OpenAI
 
 from app.config import settings
-from app.rag.chunking import Chunk
+from app.rag.types import Chunk, Embedded
 
 # Texts sent per API request. OpenAI accepts up to 2048 inputs per call;
 # smaller batches keep each request (and a failure) small.
 _BATCH_SIZE = 100
-
-
-@dataclass(frozen=True)
-class Embedded:
-    vectors: list[list[float]]
-    tokens_used: int  # billed tokens, for cost visibility
 
 
 @lru_cache(maxsize=1)
