@@ -1,19 +1,17 @@
-"""Base agent: a single LangChain agent over whatever tools exist.
+"""Orchestrator agent: the chat agent behind POST /chat.
 
-This module deliberately contains NO tool-specific code and does not know
-where tools come from. It asks app.mcp.client for the current tool list and
-hands it to the agent, so adding a tool module makes it available here after a
-restart -- with no edit to this file.
+A single LangChain agent with every tool group (read, policy, write). It is
+the agent the user talks to; later agents (forecasting, planner, reviewer)
+live next to it in app/agents/ and get only the tool groups they need.
 
 Flow:
-    get_tools()                        -> LangChain tools
-    create_agent(model, tools)         -> agent that can call any of them
-    agent.ainvoke({"messages": [...]}) -> LLM decides which tool(s) to call
+    ALL_TOOLS -> as_langchain_tools()   -> LangChain tools
+    create_agent(model, tools)          -> agent that can call any of them
+    agent.ainvoke({"messages": [...]})  -> LLM decides which tool(s) to call
 """
 
 import asyncio
 import json
-from dataclasses import dataclass, field
 from typing import Any
 
 from langchain.agents import create_agent
@@ -24,7 +22,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
 from app.config import settings
-from app.mcp.client import get_tools
+from app.agents.tooling import as_langchain_tools
+from app.tools import ALL_TOOLS
+from app.agents.types import ToolCall, AgentReply
 
 SYSTEM_PROMPT = (
     "You are a warehouse inventory assistant. Answer questions about inventory "
@@ -80,9 +80,8 @@ def _keep_recent_questions(state: dict, runtime: Any) -> dict | None:
 async def get_agent() -> Any:
     """Build the agent once, then reuse it.
 
-    Tool discovery is a network round-trip, so it happens on the first request
-    rather than at import time -- the backend still starts if the tool server
-    is not running yet.
+    Built on the first request rather than at import time, so the backend
+    still starts without an LLM key (/health, /documents keep working).
     """
     global _agent
     if _agent is not None:
@@ -96,8 +95,7 @@ async def get_agent() -> Any:
 
         settings.validate_openai()
 
-        # Discovered at runtime -- nothing here is hardcoded.
-        tools = await get_tools()
+        tools = as_langchain_tools(ALL_TOOLS)
 
         model = ChatOpenAI(
             model=settings.openai_model,
@@ -120,10 +118,7 @@ async def get_agent() -> Any:
 
 
 def reset_agent() -> None:
-    """Drop the cached agent so the next call rediscovers tools.
-
-    Call this after adding a tool if you don't want to restart the backend.
-    """
+    """Drop the cached agent so the next call builds it again."""
     global _agent
     _agent = None
 
@@ -146,28 +141,12 @@ def _message_text(message: Any) -> str:
     return str(content)
 
 
-@dataclass
-class ToolCall:
-    """One tool the agent called during a turn, with what it got back."""
-
-    id: str
-    name: str
-    args: dict[str, Any]
-    result: Any = None  # parsed JSON when the tool returned JSON, else text
-    error: bool = False
-
-
-@dataclass
-class AgentReply:
-    text: str
-    tool_calls: list[ToolCall] = field(default_factory=list)
-
-
 def _tool_result(message: Any) -> Any:
     """Parse a tool message's content back into the tool's return value.
 
-    MCP tools return JSON, which arrives as text content blocks; turning it
-    back into a dict lets the frontend render tables and cards from it.
+    Tools return JSON (see app/agents/tooling.py), which arrives as text;
+    turning it back into a dict lets the frontend render tables and cards
+    from it.
     """
     text = _message_text(message)
     try:
@@ -189,8 +168,8 @@ def _tool_calls(messages: list[Any]) -> list[ToolCall]:
         if call_id in calls:
             call = calls[call_id]
             call.result = _tool_result(message)
-            # Our tools report failures as {"error": ...} with a "success"
-            # status, so check both.
+            # Failures arrive with status "error" (ToolError, bad arguments);
+            # an {"error": ...} result is treated the same.
             call.error = getattr(message, "status", None) == "error" or (
                 isinstance(call.result, dict) and "error" in call.result
             )

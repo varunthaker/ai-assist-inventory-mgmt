@@ -1,0 +1,80 @@
+"""Data shapes the tools return.
+
+The agent receives these as JSON, and /chat passes the same JSON to the
+frontend in `tool_calls` (tables, order cards, policy sources). Field
+descriptions tell the model what each value means.
+"""
+
+from pydantic import BaseModel, Field
+
+
+class Product(BaseModel):
+    sku: str = Field(description="Stock keeping unit, e.g. 'PAL-STD-001'.")
+    name: str
+    category: str | None = None
+    quantity: int = Field(description="Units currently on hand.")
+    reorder_threshold: int = Field(description="Restock when quantity falls below this.")
+    unit: str | None = Field(default=None, description="Unit of measure, e.g. 'pcs', 'rolls'.")
+    unit_price: float | None = Field(
+        default=None, description="Price per unit in EUR; null if unknown."
+    )
+
+
+class ProductList(BaseModel):
+    count: int
+    products: list[Product]
+
+
+class LowStockItem(Product):
+    shortfall: int = Field(description="reorder_threshold minus quantity.")
+
+
+class LowStockReport(BaseModel):
+    category: str | None = Field(description="The category filter used, or null for all.")
+    count: int
+    items: list[LowStockItem]
+
+
+class SupplierInfo(BaseModel):
+    sku: str
+    product_name: str
+    supplier_name: str
+    lead_time_days: int | None = Field(
+        default=None, description="Days from placing an order to delivery."
+    )
+    min_order_qty: int | None = Field(
+        default=None, description="Smallest quantity this supplier accepts per order."
+    )
+    contact_email: str | None = None
+
+
+class PolicyPassage(BaseModel):
+    source: str = Field(description="File name of the document the passage comes from.")
+    pages: str = Field(description="Page or page range, e.g. '2' or '1-2'.")
+    similarity: float = Field(description="Cosine similarity to the query, 0-1 (higher is closer).")
+    text: str = Field(description="The passage text.")
+
+
+class PolicySearchResult(BaseModel):
+    query: str
+    count: int
+    # `results: [{source, pages, text}]` is also the shape the chat UI turns
+    # into source chips -- keep the field names stable.
+    results: list[PolicyPassage]
+    message: str | None = Field(
+        default=None, description="Set when nothing relevant was found."
+    )
+
+
+class PurchaseOrder(BaseModel):
+    order_id: str
+    sku: str
+    product_name: str
+    quantity: int
+    unit: str | None = None
+    unit_price: float | None = Field(
+        default=None, description="Price per unit in EUR; null if unknown."
+    )
+    status: str = Field(description="New orders start as 'pending'.")
+    supplier_name: str | None = None
+    created_at: str

@@ -3,7 +3,7 @@
 A FastAPI backend with an LLM agent that answers warehouse questions by
 combining two kinds of knowledge:
 
-- **Structured data (MCP tools)** — stock levels, low-stock reports, supplier
+- **Structured data (tools)** — stock levels, low-stock reports, supplier
   lead times and purchase orders, from Supabase Postgres.
 - **Documents (RAG)** — procurement policies and SOPs uploaded as PDFs,
   searched by meaning with pgvector.
@@ -20,47 +20,53 @@ Requirements and status: [REQUIREMENTS.md](REQUIREMENTS.md).
 One process on port 8000 serves everything:
 
 ```
-                 ┌──────────────────── FastAPI (port 8000) ────────────────────┐
- React app ────► │ POST /chat ─► agent (LangChain) ─► MCP client ──┐           │
- (other repo)    │                     ▲                           ▼           │
-                 │                     │ LLM (Groq / OpenAI)   /mcp  MCP server │ ◄── other MCP clients
-                 │                                                 │  tools/   │
-                 │ POST /documents ─► RAG pipeline                 │           │
-                 └──────────────────────────┬──────────────────────┼───────────┘
-                                            ▼                      ▼
-                                  OpenAI embeddings      Supabase Postgres + pgvector
+                 ┌────────────────────── FastAPI (port 8000) ──────────────────────┐
+ React app ────► │ POST /chat ─► orchestrator agent (LangChain) ─► tools            │
+ (other repo)    │                     ▲                           read / policy / write
+                 │                     │ LLM (OpenAI / Groq)              │        │
+                 │ POST /documents ─► RAG pipeline                        │        │
+                 └──────────────────────────┬─────────────────────────────┼────────┘
+                                            ▼                             ▼
+                                  OpenAI embeddings          Supabase Postgres + pgvector
 ```
 
-The agent reaches its tools through the `/mcp` endpoint, not by importing them,
-so the same tools are available to any MCP client.
+Tools are plain Python functions in `app/tools/`, grouped by permission:
+**read** (look at data), **policy** (search policy documents) and **write**
+(change data). Each agent is given only the groups it needs. Today there is
+one agent, the orchestrator behind `/chat`, which gets all three. The planned
+forecasting, planner and review agents will each get a narrower set.
 
 ## Structure
 
 ```
 ai-asist-warehouse/
 ├── app/
-│   ├── main.py            # FastAPI app, CORS, mounts the MCP server at /mcp
+│   ├── main.py            # FastAPI app, CORS, routes
 │   ├── config.py          # all settings, from .env
 │   ├── db.py              # Supabase client
-│   ├── agent.py           # the agent: model, memory, tool-call metadata (no MCP code)
+│   ├── agents/
+│   │   ├── orchestrator.py # the chat agent: model, memory, tool-call metadata
+│   │   ├── tooling.py      # wraps tool functions for LangChain (JSON results, errors)
+│   │   └── types.py        # ToolCall, AgentReply
+│   ├── tools/             # plain functions, grouped by permission
+│   │   ├── __init__.py    # READ_TOOLS, POLICY_TOOLS, WRITE_TOOLS, ALL_TOOLS
+│   │   ├── read.py        # list_products, get_stock_level, list_low_stock_items, check_supplier_lead_time
+│   │   ├── policy.py      # search_procurement_policy (RAG)
+│   │   ├── write.py       # create_purchase_order (the only write)
+│   │   ├── types.py       # what the tools return (Product, SupplierInfo, PurchaseOrder, ...)
+│   │   └── errors.py      # ToolError
 │   ├── routes/
 │   │   ├── health.py      # GET /health
 │   │   ├── chat.py        # POST /chat, GET /chat/tools
-│   │   └── documents.py   # POST/GET /documents, DELETE /documents/{title}
-│   ├── mcp/
-│   │   ├── server.py      # MCP server, auto-registers tools/
-│   │   ├── client.py      # discovers the tools over the wire for the agent
-│   │   └── tools/         # one module per tool group, auto-discovered
-│   │       ├── products.py         # list_products, get_stock_level, list_low_stock_items
-│   │       ├── suppliers.py        # check_supplier_lead_time
-│   │       ├── purchase_orders.py  # create_purchase_order (the only write)
-│   │       └── policy.py           # search_procurement_policy (RAG)
+│   │   ├── documents.py   # POST/GET /documents, DELETE /documents/{title}
+│   │   └── types.py       # ChatRequest, ChatResponse, ToolCallInfo
 │   └── rag/               # PDF -> text -> chunks -> embeddings -> DB, and search
 │       ├── pdf.py         # extract text per page
 │       ├── chunking.py    # ~500-token chunks, 75-token overlap, page ranges
 │       ├── embeddings.py  # OpenAI text-embedding-3-small
 │       ├── store.py       # save / list / delete in sop_documents
-│       └── search.py      # similarity search via match_sop_documents
+│       ├── search.py      # similarity search via match_sop_documents
+│       └── types.py       # Page, Chunk, Embedded
 ├── sql/
 │   ├── schema.sql              # suppliers / products / purchase_orders
 │   ├── sop_documents.sql       # pgvector + document chunks table + index
@@ -110,8 +116,6 @@ means changing that number, recreating the table and re-uploading every PDF.
 | `EMBEDDING_API_KEY` | for documents | **OpenAI** key for embeddings — separate because Groq has no embeddings |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` | no | Default `text-embedding-3-small` / `1536`; must match the SQL |
 | `CORS_ORIGINS` | no | Browser origins allowed to call the API. Default: the Vite dev server, `http://localhost:5173` and `http://127.0.0.1:5173` |
-| `MCP_SERVER_URL` | no | Where the agent finds `/mcp`. Change only if uvicorn runs on another host/port |
-| `MCP_ALLOWED_HOSTS` | no | Public hostnames allowed to reach `/mcp`, e.g. an ngrok domain (otherwise 421) |
 
 Only the two Supabase values are needed to boot; `/health` works without any
 LLM key. `.env` is gitignored — never commit keys or put them in `.env.example`.
@@ -125,14 +129,7 @@ source .venv/bin/activate
 uvicorn app.main:app --reload
 ```
 
-On startup it prints the registered tool modules:
-
-```
-MCP tool modules: policy, products, purchase_orders, suppliers
-```
-
 - API docs (try every endpoint, including PDF upload): http://127.0.0.1:8000/docs
-- MCP endpoint: http://127.0.0.1:8000/mcp
 
 `--reload` restarts on `.py` changes but **not** on `.env` changes — restart
 manually after editing `.env`.
@@ -174,17 +171,18 @@ curl -X POST http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
 
 - **Conversations:** omit `conversation_id` to start a new one; send the
   returned id with follow-ups so "order 20 of those" works. The agent remembers
-  the **last 10 questions** (`MAX_QUESTIONS` in `agent.py`) with their answers
+  the **last 10 questions** (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers
   and tool calls. History is kept in server memory and is **lost on restart**.
 - **`tool_calls`:** the tools called this turn, in order, with their JSON
   results — for rendering tables, order cards and citations. `error: true`
   marks failed attempts (e.g. a guessed SKU that doesn't exist), which the agent
   usually retries.
-- HTTP 503 with the reason if the LLM key is missing or `/mcp` is unreachable.
+- HTTP 503 with the reason if the LLM key is missing or the LLM call fails.
 
 ### `GET /chat/tools`
 
-The tools the agent can see — no LLM call.
+The tools the agent can use, with their permission group (`read`, `policy`,
+`write`) — no LLM call.
 
 ### Documents (RAG)
 
@@ -203,14 +201,14 @@ password-protected PDFs and scans with no text layer (422 — scans would need O
 
 ## Tools
 
-| Tool | Input | Returns |
-|---|---|---|
-| `list_products` | — | every product with stock, threshold and unit price (EUR) |
-| `get_stock_level` | `sku` | name, quantity, unit, threshold, unit price |
-| `list_low_stock_items` | `category?` | products below their reorder threshold, with shortfall |
-| `check_supplier_lead_time` | `sku` | supplier name, lead time, minimum order quantity, email |
-| `create_purchase_order` | `sku`, `quantity` | new order id and status. Rejects unknown SKUs, quantity ≤ 0, and quantities below the supplier minimum. The agent only uses it when explicitly asked |
-| `search_procurement_policy` | `query`, `top_k?` (1–5, default 3) | most relevant passages with source file, pages and similarity; "no relevant passage" below 0.2 similarity |
+| Tool | Group | Input | Returns |
+|---|---|---|---|
+| `list_products` | read | — | every product with stock, threshold and unit price (EUR) |
+| `get_stock_level` | read | `sku` | name, quantity, unit, threshold, unit price |
+| `list_low_stock_items` | read | `category?` | products below their reorder threshold, with shortfall |
+| `check_supplier_lead_time` | read | `sku` | supplier name, lead time, minimum order quantity, email |
+| `create_purchase_order` | write | `sku`, `quantity` | new order id and status. Rejects unknown SKUs, quantity ≤ 0, and quantities below the supplier minimum. The agent only uses it when explicitly asked |
+| `search_procurement_policy` | policy | `query`, `top_k?` (1–5, default 3) | most relevant passages with source file, pages and similarity; "no relevant passage" below 0.2 similarity |
 
 ## How RAG works here
 
@@ -231,36 +229,33 @@ same model, `match_sop_documents` returns the closest chunks by cosine
 similarity, and chunks below 0.2 are dropped. With this model, relevant matches
 typically score 0.3–0.5 and unrelated text ~0.03.
 
-## How dynamic tool loading works
+## How tools work
 
-Adding a tool means adding **one file** to `app/mcp/tools/` — no edits
-to `server.py`, `client.py`, `agent.py` or `chat.py`.
+A tool is an ordinary Python function in `app/tools/`:
 
-1. **The server auto-registers tool modules.** `tools/__init__.py` imports every
-   module in the package and calls its `register(server)`, which registers
-   functions with `@server.tool(...)`.
-2. **The client discovers tools over the wire.** `mcp/client.py` sends an MCP
-   `tools/list` request; each tool's name, description and JSON-Schema
-   arguments (from type hints) become a LangChain tool.
-3. **The agent gets whatever came back.** `agent.py` never names a tool. The LLM
-   picks tools from their descriptions alone — which is why descriptions are
-   written for a reader.
+- its **docstring** is the description the LLM reads to decide when to use it,
+  so it is written for that reader;
+- its **typed arguments** (with `Field(description=...)`) become the
+  parameters the LLM fills in and are validated before the function runs;
+- it returns a **Pydantic model**, sent to the LLM (and to the frontend in
+  `tool_calls`) as JSON;
+- on failure it **raises `ToolError("...")`**. The message goes back to the LLM
+  as a failed tool call, which it can explain or retry. Arguments that fail
+  validation are handled the same way, with the details.
 
-The agent is built once and cached; new tools are picked up on restart
-(automatic with `--reload`).
+`agents/tooling.py` does the wrapping for LangChain, so the tool functions
+themselves know nothing about LangChain or any agent.
+
+Each folder keeps its data classes in `types.py` and its logic in the other
+files.
 
 ### Adding a tool
 
-1. Create `app/mcp/tools/<name>.py` with a `register(server)` function.
-2. Save — `--reload` restarts the server.
-3. `curl http://127.0.0.1:8000/chat/tools` — it is listed.
-
-Give each tool a **typed return model** (a Pydantic `BaseModel`, with
-`Field(description=...)` on its fields): the MCP server then publishes an
-`outputSchema` for the tool, so clients know the exact result shape. A plain
-`dict` return publishes no schema. On failure **raise `ToolError("...")`**: the
-result is marked `isError`, the message is kept, and the agent receives it as a
-failed tool call it can explain or retry.
+1. Write the function in the file for its permission (`read.py`, `policy.py`
+   or `write.py`).
+2. Add it to that group's list in `app/tools/__init__.py`.
+3. Save — `--reload` restarts the server. `curl http://127.0.0.1:8000/chat/tools`
+   lists it.
 
 ## Troubleshooting
 
@@ -271,8 +266,6 @@ failed tool call it can explain or retry.
 | Agent places orders without checking policy / misstates approval rules | Weak model. gpt-oss-20b did this in testing; `gpt-5.4-mini` followed the rules |
 | Upload fails with 401 "Invalid API Key" | The embeddings request went to Groq. `EMBEDDING_BASE_URL` must be empty or OpenAI's URL; the default already is |
 | Upload fails with 429 `insufficient_quota` | The OpenAI account has no API credit (Settings → Billing) |
-| `/mcp` via ngrok returns 421 | Add the ngrok hostname to `MCP_ALLOWED_HOSTS`, then restart |
-| `/mcp` returns 406 | Expected for browsers / plain curl — only MCP clients send the required `Accept` header |
 | Browser: "blocked by CORS policy" | Add the frontend's origin to `CORS_ORIGINS`, then restart |
 | Follow-up questions lose context | The server restarted (history is in memory), or the request lacked `conversation_id` |
 
@@ -284,4 +277,3 @@ failed tool call it can explain or retry.
 - **Conversation history is in memory** and lost on restart.
 - **Re-upload is two steps** (delete old chunks, insert new). If the insert
   fails, the old version is already gone — the error says to re-upload.
-- `mcp` is pinned below 2.0 because `langchain-mcp-adapters` requires it.

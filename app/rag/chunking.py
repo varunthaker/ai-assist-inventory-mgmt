@@ -9,12 +9,12 @@ onto the next page stays together; each chunk records the pages it spans.
 """
 
 from bisect import bisect_right
-from dataclasses import dataclass
 
 import tiktoken
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from app.rag.pdf import Page
+from app.rag.types import Page, Chunk
+
 
 # Sizes are in tokens, the unit embedding models read and limit on
 # (~4 characters of English per token).
@@ -37,15 +37,6 @@ _splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
     chunk_overlap=OVERLAP_TOKENS,
     separators=["\n\n", "\n", ". ", " ", ""],
 )
-
-
-@dataclass(frozen=True)
-class Chunk:
-    index: int  # 0-based position in the document
-    text: str
-    page_start: int
-    page_end: int
-    tokens: int
 
 
 def chunk_pages(pages: list[Page]) -> list[Chunk]:
