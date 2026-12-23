@@ -55,6 +55,10 @@ ai-asist-warehouse/
 │   │   ├── write.py       # create_purchase_order (the only write)
 │   │   ├── types.py       # what the tools return (Product, SupplierInfo, PurchaseOrder, ...)
 │   │   └── errors.py      # ToolError
+│   ├── observability/     # logging for the app, tracing for every agent turn
+│   │   ├── logging.py     # setup_logging(): format + LOG_LEVEL
+│   │   ├── trace.py       # AgentTraceHandler: logs each LLM call, tool call and totals
+│   │   └── types.py       # TurnStats
 │   ├── routes/
 │   │   ├── health.py      # GET /health
 │   │   ├── chat.py        # POST /chat, GET /chat/tools
@@ -115,6 +119,7 @@ means changing that number, recreating the table and re-uploading every PDF.
 | `OPENAI_REASONING_EFFORT` | no | Reasoning models only. **`none` for gpt-5.x** (tools + reasoning aren't allowed on the chat API), **`low` for Groq gpt-oss-20b** (see Troubleshooting) |
 | `EMBEDDING_API_KEY` | for documents | **OpenAI** key for embeddings — separate because Groq has no embeddings |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` | no | Default `text-embedding-3-small` / `1536`; must match the SQL |
+| `LOG_LEVEL` | no | `DEBUG`, `INFO` (default), `WARNING` or `ERROR` — see [Logging](#logging) |
 | `CORS_ORIGINS` | no | Browser origins allowed to call the API. Default: the Vite dev server, `http://localhost:5173` and `http://127.0.0.1:5173` |
 
 Only the two Supabase values are needed to boot; `/health` works without any
@@ -133,6 +138,33 @@ uvicorn app.main:app --reload
 
 `--reload` restarts on `.py` changes but **not** on `.env` changes — restart
 manually after editing `.env`.
+
+### Logging
+
+Every chat turn is logged in the server output — each LLM call, each tool call
+and the totals:
+
+```
+17:20:19 INFO    [orchestrator] turn 43bb conv=abc12345 "Is PAL-STD-001 low?"
+17:20:19 INFO    [orchestrator] llm #1 1.4s 540 tok -> get_stock_level
+17:20:19 INFO    [orchestrator]   tool get_stock_level {"sku": "PAL-STD-001"} 0.21s ok
+17:20:19 INFO    [orchestrator] llm #2 2.1s 960 tok -> answer
+17:20:19 INFO    [orchestrator] done 43bb 2 llm calls, 1 tool, 1500 tok (1400 in / 100 out), 3.8s
+```
+
+`LOG_LEVEL` in `.env` sets the detail. Each level also shows every more important level (the rows below it):
+
+| `LOG_LEVEL` | Shows |
+|---|---|
+| `DEBUG` | everything below, plus the message sent to the model, its full answer and full tool results |
+| `INFO` (default) | one line per LLM call and tool call, totals per turn |
+| `WARNING` | tool errors (the model got an error back, e.g. an unknown SKU) |
+| `ERROR` | failed LLM calls, crashed tools, failed turns |
+
+Libraries (`httpx`, `openai`, `langchain`) stay at `WARNING` whatever the
+level. The logging lives in `app/observability/`: `AgentTraceHandler` is a
+LangChain callback handler, so any agent reuses it by passing it in
+`callbacks`, and other handlers (e.g. Langfuse) can be added to the same list.
 
 ## API
 

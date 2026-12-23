@@ -56,6 +56,10 @@ class Settings:
     # CORS the browser blocks a page on another port from reading responses.
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
 
+    # Log level for our own code: DEBUG, INFO, WARNING or ERROR. Each level
+    # also shows the more important ones (DEBUG shows everything).
+    log_level: str = "INFO"
+
     def validate(self) -> None:
         """Raise a clear error if required credentials are missing."""
         missing = [
@@ -110,4 +114,5 @@ settings = Settings(
         for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
         if o.strip()
     ),
+    log_level=(os.getenv("LOG_LEVEL") or "INFO").strip().upper(),
 )

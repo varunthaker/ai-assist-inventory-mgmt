@@ -25,6 +25,7 @@ from app.config import settings
 from app.agents.tooling import as_langchain_tools
 from app.tools import ALL_TOOLS
 from app.agents.types import ToolCall, AgentReply
+from app.observability import AgentTraceHandler
 
 SYSTEM_PROMPT = (
     "You are a warehouse inventory assistant. Answer questions about inventory "
@@ -184,10 +185,19 @@ async def run_agent(user_message: str, conversation_id: str) -> AgentReply:
     route calls; its signature does not change as tools are added.
     """
     agent = await get_agent()
-    result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": user_message}]},
-        config={"configurable": {"thread_id": conversation_id}},
-    )
+
+    # Logs every LLM call and tool call of this turn, plus totals.
+    trace = AgentTraceHandler("orchestrator")
+    trace.start_turn(conversation_id, user_message)
+    try:
+        result = await agent.ainvoke(
+            {"messages": [{"role": "user", "content": user_message}]},
+            config={"configurable": {"thread_id": conversation_id}, "callbacks": [trace]},
+        )
+    except Exception as exc:
+        trace.end_turn(error=exc)
+        raise
+    trace.end_turn()
     messages = result["messages"]
 
     # result["messages"] is the whole conversation; only report tool calls
