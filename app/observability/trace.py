@@ -16,8 +16,7 @@ Use one handler per turn (it adds up that turn's totals):
     await agent.ainvoke(..., config={"callbacks": [trace]})
     trace.end_turn()
 
-The agent code does not change to use it, so every agent can reuse it. Other
-handlers (e.g. Langfuse's) can go in the same callbacks list later.
+The agent code does not change to use it, so every agent can reuse it.
 
 What is logged: INFO gives one short line per step; DEBUG adds the message
 sent to the model, its full answer and full tool results. Nothing from

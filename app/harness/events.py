@@ -1,12 +1,12 @@
 """Events: the loop reports what happens; listeners decide what to do with it.
 
-The observer pattern. The loop knows nothing about logs, files or Langfuse --
-it only announces events (app/harness/types.py):
+The observer pattern. The loop knows nothing about logs or files -- it only
+announces events (app/harness/types.py):
 
     RunStarted -> LLMFinished -> ToolFinished ... -> RunFinished (or RunFailed)
 
-Listeners receive them: a log listener today (app/observability/), maybe a
-Langfuse or audit listener later -- without changing the loop.
+Listeners receive them: the log listener (app/observability/), or e.g. an
+audit listener later -- without changing the loop.
 
 A Tracer belongs to one run. It gives the run an id, stamps every event with
 the agent's name and that id, and protects the run from its listeners: a

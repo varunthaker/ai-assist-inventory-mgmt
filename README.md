@@ -189,10 +189,14 @@ and the totals:
 | `WARNING` | tool errors (the model got an error back, e.g. an unknown SKU) |
 | `ERROR` | failed LLM calls, crashed tools, failed turns |
 
-Libraries (`httpx`, `openai`, `langchain`) stay at `WARNING` whatever the
-level. The logging lives in `app/observability/`: `AgentTraceHandler` is a
-LangChain callback handler, so any agent reuses it by passing it in
-`callbacks`, and other handlers (e.g. Langfuse) can be added to the same list.
+Libraries (`httpx`, `openai`, ...) stay at `WARNING` whatever the level.
+
+**Tracing.** The harness reports every step of a run as an event
+(`app/harness/events.py`); `LogListener` (`app/observability/`) turns the
+events into these lines, and every agent gets it with
+`listeners=[LogListener()]`. Each run has an id, and a sub-agent's run also
+carries the id of the run that called it, so one request can be followed
+through every agent in the logs. No external tracing service is used.
 
 ## API
 

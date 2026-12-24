@@ -32,7 +32,7 @@ manual planner run; there is no scheduled job.
 | Four agents built together | Orchestrator + planner + reviewer first, forecasting agent after | Smaller first multi-agent version; the forecasting agent is now judgement only |
 | Three permission groups: read, policy, write | **Two: read and write** (policy search is a read) | A permission says what can go wrong; only writing is risky |
 | Own harness (implied) | LangChain agent kept for now; own harness is step 3 | Build the data and rules first, so the harness has real work to run |
-| — | Logging of every agent turn (`app/observability/`) | See each LLM call and tool call; Langfuse can be added later to the same hook |
+| — | Logging and tracing of every agent run: harness events + `LogListener`, run ids and parent run ids (`app/harness/events.py`, `app/observability/`) | See each LLM call and tool call, and follow one request through every agent. No external tracing service (Langfuse dropped) |
 
 ## Ordering logic
 
@@ -157,7 +157,7 @@ No agent can approve an order.
 | 3 | Own agent harness: agent loop, tool permissions per agent, step and cost limits, tracing; orchestrator moved onto it | next |
 | 4 | Planner + review agents, planner and approval endpoints, sales upload, user roles for approval | |
 | 5 | Forecasting agent | |
-| 6 | Langfuse tracing; deploy | |
+| 6 | Deploy | |
 
 ## Open questions
 
