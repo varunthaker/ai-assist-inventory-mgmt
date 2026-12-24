@@ -6,5 +6,6 @@ app/agents/ connect it to this project.
     tools.py  -- turn functions into tools the LLM can call, run them safely
     llm.py    -- the LLM behind one method: complete(messages, tools)
     loop.py   -- the agent loop: LLM -> tools -> LLM ... -> answer
+    memory.py -- remember each conversation (last 5 questions), one turn at a time
     types.py  -- shared data shapes (Permission, ToolResult, LLMReply, RunResult, ...)
 """
