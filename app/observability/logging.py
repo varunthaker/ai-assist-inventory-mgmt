@@ -5,7 +5,7 @@ LOG_LEVEL=DEBUG shows all of those plus DEBUG detail (full tool results,
 message text).
 
 Only our own code ("app.*" loggers) follows LOG_LEVEL. Libraries
-(httpx, openai, langchain, ...) stay at WARNING, so DEBUG shows our agent
+(httpx, openai, ...) stay at WARNING, so DEBUG shows our agent
 detail rather than every HTTP request.
 """
 
@@ -16,7 +16,7 @@ from app.config import settings
 _FORMAT = "%(asctime)s %(levelname)-7s %(message)s"
 _DATE_FORMAT = "%H:%M:%S"
 
-_NOISY_LIBRARIES = ("httpx", "httpcore", "openai", "langchain", "langgraph", "urllib3", "hpack")
+_NOISY_LIBRARIES = ("httpx", "httpcore", "openai", "urllib3", "hpack")
 
 
 def setup_logging() -> None:

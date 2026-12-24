@@ -32,7 +32,7 @@ manual planner run; there is no scheduled job.
 | Four agents built together | Orchestrator + planner + reviewer first (step 3), forecasting agent after | Smaller first multi-agent version; the forecasting agent is now judgement only |
 | Orchestrator hands work to the other agents | The orchestrator has **no write permission**. Orders go through one workflow tool, `plan_orders`: planner → reviewer once per draft → code saves the notes | The LLM decides *whether* to order; code decides *how*, so the review can never be skipped |
 | Three permission groups: read, policy, write | **Two: read and write** (policy search is a read) | A permission says what can go wrong; only writing is risky |
-| Own harness (implied) | Own agent harness in `app/harness/` (step 3): tools with permissions, loop, memory, `Agent` class, events, shared token budget. LangChain is removed at the end of step 3 | Build the data and rules first (step 2), so the harness has real work to run; built by hand to learn how agents work |
+| Own harness (implied) | Own agent harness in `app/harness/` (step 3): tools with permissions, loop, memory, `Agent` class, events, shared token budget. LangChain removed; only its text splitter stays, for PDF chunking | Build the data and rules first (step 2), so the harness has real work to run; built by hand to learn how agents work |
 | — | Logging and tracing of every agent run: harness events + `LogListener`, run ids and parent run ids (`app/harness/events.py`, `app/observability/`) | See each LLM call and tool call, and follow one request through every agent. No external tracing service (Langfuse dropped) |
 
 ## Ordering logic
@@ -176,7 +176,7 @@ No agent can approve an order.
 |---|---|---|
 | 1 | Remove MCP; tools as plain functions grouped by permission; `types.py` per folder; logging of every agent turn | **done** (merged) |
 | 2 | Sales history, forecasts, order workflow tables; ordering rules in `app/domain/` with tests; forecast tool | **done** (merged) |
-| 3 | Own agent harness: tool permissions per agent, agent loop, memory, step and token limits, tracing; orchestrator moved onto it; **planner + review agents and the `plan_orders` workflow** | **in progress** (branch `step3-harness`): all done except removing LangChain |
+| 3 | Own agent harness: tool permissions per agent, agent loop, memory, step and token limits, tracing; orchestrator moved onto it; **planner + review agents and the `plan_orders` workflow** | **done** (branch `step3-harness`) |
 | 4 | Planner and approval endpoints, sales upload, user roles for approval | |
 | 5 | Forecasting agent | |
 | 6 | Deploy | |

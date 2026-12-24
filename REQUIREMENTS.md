@@ -80,7 +80,8 @@ and order review agent.
   `app/domain/` with tests; `get_demand_forecast` tool. (A calculated
   reorder point / safety stock from forecast errors was tried and dropped
   for simplicity -- a possible later improvement.)
-- Step 3 — **in progress** (branch `step3-harness`): own agent harness
+- Step 3 — **done** (branch `step3-harness`): own agent harness
   (`app/harness/`), orchestrator moved onto it; planner and review agents and
-  the `plan_orders` workflow. Left: remove LangChain. Details:
+  the `plan_orders` workflow; LangChain removed (only its text splitter stays,
+  for PDF chunking). Details:
   [docs/PLAN.md](docs/PLAN.md#agents).

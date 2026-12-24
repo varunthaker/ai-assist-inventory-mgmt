@@ -3,7 +3,7 @@
 Defined as configuration of the harness Agent (app/harness/agent.py): a
 prompt, its permissions (READ, plus the plan_orders workflow as a single
 extra tool -- no WRITE), its LLM, limits and conversation memory. The
-loop, tools and memory are the harness's; nothing here is LangChain.
+loop, tools and memory come from the harness.
 
     /chat -> run_agent() -> orchestrator.run()  (in a worker thread)
           -> loop: LLM -> tools -> LLM ... -> answer

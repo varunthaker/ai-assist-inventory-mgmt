@@ -84,7 +84,6 @@ ai-asist-warehouse/
 │   │   ├── reviewer.py     # order review: checks one draft against the policy
 │   │   ├── workflows.py    # plan_orders: planner -> reviewer per draft -> save notes
 │   │   ├── llm.py          # make_llm(): the OpenAI client from settings
-│   │   ├── tooling.py      # old LangChain wrapper, unused (removed in step 3)
 │   │   └── types.py        # ToolCall, AgentReply, OrderPlanResult
 │   ├── tools/             # plain functions, grouped by permission
 │   │   ├── __init__.py    # READ_TOOLS, WRITE_TOOLS, ALL_TOOLS
@@ -104,9 +103,7 @@ ai-asist-warehouse/
 │   │   └── types.py         # ForecastUpdate, ReorderPlan
 │   ├── observability/     # logging for the app, tracing for every agent run
 │   │   ├── logging.py     # setup_logging(): format + LOG_LEVEL
-│   │   ├── log_listener.py # LogListener: logs each LLM call, tool call and totals
-│   │   ├── trace.py       # old LangChain handler, unused (removed in step 3)
-│   │   └── types.py
+│   │   └── log_listener.py # LogListener: logs each LLM call, tool call and totals
 │   ├── routes/
 │   │   ├── health.py      # GET /health
 │   │   ├── chat.py        # POST /chat, GET /chat/tools
