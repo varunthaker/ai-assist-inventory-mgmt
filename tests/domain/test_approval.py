@@ -1,6 +1,6 @@
 import pytest
 
-from app.domain.approval import check_order, required_approver
+from app.domain.approval import can_decide, check_order, required_approver
 
 
 @pytest.mark.parametrize(
@@ -44,3 +44,31 @@ def test_unknown_status_and_negative_value_rejected():
         check_order(100, "banned")
     with pytest.raises(ValueError):
         required_approver(-1)
+
+
+@pytest.mark.parametrize(
+    "role, required, allowed",
+    [
+        ("staff", "none", True),
+        ("staff", "warehouse_manager", False),
+        ("staff", "operations_director", False),
+        ("warehouse_manager", "none", True),
+        ("warehouse_manager", "warehouse_manager", True),
+        ("warehouse_manager", "operations_director", False),
+        ("operations_director", "none", True),
+        ("operations_director", "warehouse_manager", True),
+        ("operations_director", "operations_director", True),
+    ],
+)
+def test_who_may_decide_an_order(role, required, allowed):
+    assert can_decide(role, required) is allowed
+
+
+def test_order_without_required_approver_needs_the_director():
+    assert can_decide("warehouse_manager", None) is False
+    assert can_decide("operations_director", None) is True
+
+
+def test_unknown_role_rejected():
+    with pytest.raises(ValueError):
+        can_decide("intern", "none")

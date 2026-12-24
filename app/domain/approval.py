@@ -7,9 +7,13 @@
 
 Rules that need judgement or order history (emergency purchases, splitting
 one need into several orders) are left to the order review agent.
+
+Who may decide a draft (approve or reject): a person whose role is at least
+the order's required approver -- staff < warehouse manager < operations
+director. No agent can decide an order.
 """
 
-from app.domain.types import Approver, ApprovalCheck
+from app.domain.types import ApprovalCheck, Approver, Role
 
 # (upper limit in EUR, approver), checked in order.
 APPROVAL_LIMITS: list[tuple[float, Approver]] = [
@@ -51,3 +55,21 @@ def check_order(total_value: float, supplier_status: str) -> ApprovalCheck:
         allowed=not reasons,
         reasons=reasons,
     )
+
+
+# Levels: a role may decide orders whose required approver is at or below it.
+_APPROVER_LEVEL: dict[str, int] = {"none": 0, "warehouse_manager": 1, "operations_director": 2}
+_ROLE_LEVEL: dict[str, int] = {"staff": 0, "warehouse_manager": 1, "operations_director": 2}
+
+
+def can_decide(role: Role, required: Approver | None) -> bool:
+    """May a person with this role approve or reject an order needing `required`?
+
+    An order without a required approver (no price, so no value) is treated as
+    needing the highest level: it cannot be checked against the limits.
+    """
+    if role not in _ROLE_LEVEL:
+        raise ValueError(f"Unknown role '{role}'.")
+    needed = _APPROVER_LEVEL[required] if required is not None else _APPROVER_LEVEL["operations_director"]
+    return _ROLE_LEVEL[role] >= needed
+
