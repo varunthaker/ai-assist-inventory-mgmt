@@ -2,8 +2,8 @@
 
 The loop is the same for every agent. What makes agents different is
 configuration -- a name, a prompt (its job and rules), its permissions (which
-tools it gets), its LLM, limits (steps, tokens), and whether it remembers a
-chat:
+tool groups it gets; extra_tools grants single tools outside the groups), its
+LLM, limits (steps, tokens), and whether it remembers a chat:
 
     reviewer = Agent(name="reviewer", prompt="You review draft orders ...",
                      permissions={READ}, registry=registry, llm=llm)
@@ -20,7 +20,7 @@ from app.harness.events import Listener, Tracer
 from app.harness.llm import LLM
 from app.harness.loop import run_loop
 from app.harness.memory import ConversationMemory
-from app.harness.tools import ToolRegistry
+from app.harness.tools import Tool, ToolRegistry
 from app.harness.types import Permission, RunResult
 
 
@@ -36,12 +36,14 @@ class Agent:
         max_tokens: int | None = None,
         memory: ConversationMemory | None = None,
         listeners: list[Listener] | tuple[Listener, ...] = (),
+        extra_tools: list[Tool] | tuple[Tool, ...] = (),
     ) -> None:
         self.name = name
         self.prompt = prompt
         self.permissions = set(permissions)
-        # Taken once, at creation: the tools this agent may see and use.
-        self.toolbox = registry.toolbox(self.permissions)
+        # Taken once, at creation: the tools this agent may see and use --
+        # its permission groups, plus single tools granted by name.
+        self.toolbox = registry.toolbox(self.permissions, extra=extra_tools)
         self.llm = llm
         self.max_steps = max_steps
         self.max_tokens = max_tokens  # token budget per run (unless given a shared one)

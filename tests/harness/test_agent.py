@@ -119,3 +119,42 @@ def test_failed_turn_saves_nothing():
         broken.run("second", conversation_id="conv-1")
     # Only the first turn is remembered; no half-finished second turn.
     assert [m["content"] for m in memory.load("conv-1") if m["role"] == "user"] == ["first"]
+
+
+# Extra tools: single tools granted by name, outside the permission groups.
+
+
+def report() -> Stock:
+    """A workflow tool only one agent gets."""
+    return Stock(sku="ALL", quantity=0)
+
+
+def test_extra_tool_is_added_without_its_group():
+    from app.harness.tools import Tool
+
+    extra = Tool.from_function(report, Permission.WRITE)
+    llm = FakeLLM([ask(call("c1", "report", "{}")), answer("done")])
+    agent = Agent(
+        name="t", prompt="p", permissions={Permission.READ}, registry=REGISTRY, llm=llm,
+        extra_tools=[extra],
+    )
+    # READ group + the one extra tool; the rest of WRITE (place_order) stays out.
+    assert set(agent.toolbox.names()) == {"get_stock", "report"}
+    result = agent.run("q")
+    assert {t["function"]["name"] for t in llm.requests[0]["tools"]} == {"get_stock", "report"}
+    assert result.tool_results[0].error is False
+    assert agent.toolbox.execute("place_order", '{"sku": "X"}').error is True
+
+
+def test_other_agents_do_not_get_the_extra_tool():
+    assert "report" not in make_agent(FakeLLM([])).toolbox.names()
+
+
+def test_extra_tool_name_must_not_clash():
+    from app.harness.tools import Tool
+
+    with pytest.raises(ValueError, match="get_stock"):
+        Agent(
+            name="t", prompt="p", permissions={Permission.READ}, registry=REGISTRY,
+            llm=FakeLLM([]), extra_tools=[Tool.from_function(get_stock, Permission.READ)],
+        )

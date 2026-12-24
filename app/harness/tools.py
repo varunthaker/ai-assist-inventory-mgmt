@@ -18,8 +18,8 @@ the validation can never disagree.
 
     Tool          one function, described for the LLM (a menu entry)
     ToolRegistry  every tool of the application, labelled with its permission
-    ToolBox       the tools one agent may use: registry.toolbox({READ}),
-                  and the only way to run one: box.execute(name, arguments)
+    ToolBox       the tools one agent may use: registry.toolbox({READ}) (+ single
+                  extra tools), and the only way to run one: box.execute(name, arguments)
 """
 
 import inspect
@@ -190,6 +190,15 @@ class ToolRegistry:
     def all(self) -> list[Tool]:
         return list(self._tools.values())
 
-    def toolbox(self, permissions: set[Permission]) -> ToolBox:
-        """The tools an agent with these permissions may use."""
-        return ToolBox([t for t in self._tools.values() if t.permission in permissions])
+    def toolbox(self, permissions: set[Permission], extra: list[Tool] | tuple[Tool, ...] = ()) -> ToolBox:
+        """The tools an agent with these permissions may use, plus `extra`.
+
+        extra: single tools granted by name, outside the groups -- e.g. a
+        workflow tool only the orchestrator gets (READ + plan_orders, no WRITE).
+        """
+        tools = [t for t in self._tools.values() if t.permission in permissions]
+        for t in extra:
+            if t.name in {x.name for x in tools}:
+                raise ValueError(f"Two tools are named '{t.name}'.")
+            tools.append(t)
+        return ToolBox(tools)
