@@ -1,4 +1,4 @@
-"""The real registry: our 7 tools with the right permissions (no tool is called)."""
+"""The real registry: our 8 tools with the right permissions (no tool is called)."""
 
 from app.harness.types import Permission
 from app.tools.registry import registry
@@ -9,6 +9,7 @@ READ_NAMES = {
     "list_low_stock_items",
     "check_supplier_lead_time",
     "get_demand_forecast",
+    "get_replenishment_plan",
     "search_procurement_policy",
 }
 

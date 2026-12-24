@@ -98,7 +98,7 @@ def test_llm_failure_gives_503(chat):
 
 def test_chat_tools_lists_the_registry():
     body = TestClient(app).get("/chat/tools").json()
-    assert body["count"] == 7
+    assert body["count"] == 8
     permissions = {t["name"]: t["permission"] for t in body["tools"]}
     assert permissions["create_purchase_order"] == "write"
     assert permissions["search_procurement_policy"] == "read"

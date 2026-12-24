@@ -1,15 +1,18 @@
-"""READ tools: products, stock levels, low-stock report, suppliers, forecasts.
+"""READ tools: products, stock levels, low-stock report, suppliers, forecasts,
+replenishment plan.
 
 They look at data and change nothing. A failure raises ToolError, whose
 message goes back to the model.
 """
 
+from dataclasses import asdict
 from datetime import date
 from typing import Annotated
 
 from pydantic import Field
 
 from app.db import get_supabase
+from app.services.replenishment import plan_replenishment
 from app.tools.errors import ToolError
 from app.tools.types import (
     DemandForecast,
@@ -18,6 +21,8 @@ from app.tools.types import (
     LowStockReport,
     Product,
     ProductList,
+    ReplenishmentLine,
+    ReplenishmentPlan,
     SupplierInfo,
 )
 
@@ -207,4 +212,27 @@ def get_demand_forecast(
         days=len(daily),
         total=round(sum(d.quantity for d in daily), 2),
         daily=daily,
+    )
+
+
+def get_replenishment_plan() -> ReplenishmentPlan:
+    """Get what to order now, per product, calculated by the ordering rules (never
+    estimate these numbers yourself). For each product: stock on hand, units already on
+    order, reorder point, whether an order is needed, the quantity to order (forecast
+    over lead time + review period, plus safety stock, minus stock and open orders, at
+    least the supplier minimum), its value in EUR, the required approver, and whether the
+    order is allowed (with reasons when not). Only suggests: creates no orders. Use this
+    to decide which purchase orders to create, or to answer 'what should we order?'.
+    """
+    try:
+        plans = plan_replenishment()
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(
+            f"Could not calculate the replenishment plan: {type(exc).__name__}: {exc}"
+        ) from exc
+
+    lines = [ReplenishmentLine(**asdict(plan)) for plan in plans]
+    return ReplenishmentPlan(
+        to_order=sum(1 for line in lines if line.needs_order and line.allowed and line.quantity > 0),
+        lines=lines,
     )

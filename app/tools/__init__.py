@@ -17,6 +17,7 @@ from app.tools.policy import search_procurement_policy
 from app.tools.read import (
     check_supplier_lead_time,
     get_demand_forecast,
+    get_replenishment_plan,
     get_stock_level,
     list_low_stock_items,
     list_products,
@@ -29,6 +30,7 @@ READ_TOOLS = [
     list_low_stock_items,
     check_supplier_lead_time,
     get_demand_forecast,
+    get_replenishment_plan,
     search_procurement_policy,
 ]
 WRITE_TOOLS = [create_purchase_order]
