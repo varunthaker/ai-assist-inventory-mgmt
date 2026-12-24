@@ -18,15 +18,30 @@ Rules:
 - Every tool call gets exactly one tool message with its tool_call_id; the API
   rejects the next request otherwise.
 - max_steps stops a model that keeps calling tools forever.
+- max_tokens (optional) limits cost: once a run has used that many tokens, it
+  stops before the next LLM call. Checked there -- not right after a reply --
+  so the last tool calls always have their results and the saved history
+  stays valid. An answer that crosses the budget is still returned.
 - An error from the LLM API itself (network, key) raises: nothing for the
   model to correct.
+- Every step is reported as an event (app/harness/events.py) for logging.
 """
 
+import time
 from typing import Any
 
+from app.harness.events import Tracer
 from app.harness.llm import LLM
 from app.harness.tools import ToolBox
-from app.harness.types import RunResult, ToolResult
+from app.harness.types import (
+    LLMFinished,
+    RunFailed,
+    RunFinished,
+    RunResult,
+    RunStarted,
+    ToolFinished,
+    ToolResult,
+)
 
 
 def run_loop(
@@ -36,16 +51,94 @@ def run_loop(
     history: list[dict[str, Any]],
     user_message: str,
     max_steps: int = 8,
+    tracer: Tracer | None = None,
+    max_tokens: int | None = None,
+) -> RunResult:
+    """Run one turn. Events go to the tracer's listeners (none if no tracer).
+
+    max_tokens: token budget for this run (input + output); None = no limit.
+    """
+    tracer = tracer or Tracer("agent")
+    started = time.perf_counter()
+    tracer.emit(
+        RunStarted,
+        parent_run_id=tracer.parent_run_id,
+        conversation_id=tracer.conversation_id,
+        user_message=user_message,
+    )
+    state = {"steps": 0}
+    try:
+        result = _loop(
+            llm, toolbox, system_prompt, history, user_message, max_steps, max_tokens, tracer, state
+        )
+    except Exception as exc:  # the LLM API failed: report it, then let it raise
+        tracer.emit(RunFailed, steps=state["steps"], error=exc, seconds=time.perf_counter() - started)
+        raise
+    tracer.emit(
+        RunFinished,
+        steps=result.steps,
+        tool_calls=len(result.tool_results),
+        tool_errors=sum(r.error for r in result.tool_results),
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        seconds=time.perf_counter() - started,
+        stopped=result.stopped,
+    )
+    return result
+
+
+def _loop(
+    llm: LLM,
+    toolbox: ToolBox,
+    system_prompt: str,
+    history: list[dict[str, Any]],
+    user_message: str,
+    max_steps: int,
+    max_tokens: int | None,
+    tracer: Tracer,
+    state: dict[str, int],
 ) -> RunResult:
     new_messages: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
     tool_results: list[ToolResult] = []
     schemas = toolbox.schemas()  # what this agent may use (hidden: everything else)
     input_tokens = output_tokens = 0
 
+    def stop(answer: str, steps: int, reason: str) -> RunResult:
+        new_messages.append({"role": "assistant", "content": answer})
+        return RunResult(
+            answer=answer,
+            new_messages=new_messages,
+            tool_results=tool_results,
+            steps=steps,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            stopped=reason,
+        )
+
     for step in range(1, max_steps + 1):
+        # Budget: checked before each LLM call (after the previous tools ran).
+        if max_tokens is not None and input_tokens + output_tokens >= max_tokens:
+            return stop(
+                f"I stopped because this request used its budget of {max_tokens:,} tokens. "
+                "Please try a narrower question.",
+                step - 1,
+                "budget",
+            )
+        state["steps"] = step
         # Reason: the LLM sees everything so far.
         messages = [{"role": "system", "content": system_prompt}, *history, *new_messages]
+        t0 = time.perf_counter()
         reply = llm.complete(messages, schemas)
+        tracer.emit(
+            LLMFinished,
+            step=step,
+            messages_sent=len(messages),
+            input_tokens=reply.input_tokens,
+            output_tokens=reply.output_tokens,
+            tool_names=[c.name for c in reply.tool_calls],
+            text=reply.text,
+            seconds=time.perf_counter() - t0,
+        )
         input_tokens += reply.input_tokens
         output_tokens += reply.output_tokens
         new_messages.append(reply.to_message())
@@ -63,21 +156,25 @@ def run_loop(
 
         # Act + Observe: run each requested tool, send each result back.
         for call in reply.tool_calls:
+            t0 = time.perf_counter()
             result = toolbox.execute(call.name, call.arguments)
+            tracer.emit(
+                ToolFinished,
+                step=step,
+                name=result.name,
+                args=result.args,
+                error=result.error,
+                content=result.content,
+                seconds=time.perf_counter() - t0,
+            )
             tool_results.append(result)
             new_messages.append(
                 {"role": "tool", "tool_call_id": call.id, "content": result.content}
             )
 
     # Still asking for tools after max_steps LLM calls: stop.
-    answer = f"I could not finish this within {max_steps} steps. Please try a narrower question."
-    new_messages.append({"role": "assistant", "content": answer})
-    return RunResult(
-        answer=answer,
-        new_messages=new_messages,
-        tool_results=tool_results,
-        steps=max_steps,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        stopped="max_steps",
+    return stop(
+        f"I could not finish this within {max_steps} steps. Please try a narrower question.",
+        max_steps,
+        "max_steps",
     )

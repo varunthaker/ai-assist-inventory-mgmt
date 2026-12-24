@@ -86,5 +86,68 @@ class RunResult:
     steps: int  # LLM calls made
     input_tokens: int
     output_tokens: int
-    stopped: Literal["answer", "max_steps"]
+    stopped: Literal["answer", "max_steps", "budget"]
 
+
+# -- events: what the loop reports while it runs ---------------------------------
+# Every event carries the agent's name and the run id; parent_run_id links a
+# sub-agent's run to the run that called it (multi-agent traces).
+
+
+@dataclass(frozen=True)
+class RunStarted:
+    agent: str
+    run_id: str
+    parent_run_id: str | None
+    conversation_id: str | None
+    user_message: str
+
+
+@dataclass(frozen=True)
+class LLMFinished:
+    agent: str
+    run_id: str
+    step: int
+    messages_sent: int
+    input_tokens: int
+    output_tokens: int
+    tool_names: list[str]  # the tools it asked for; [] means it answered
+    text: str | None
+    seconds: float
+
+
+@dataclass(frozen=True)
+class ToolFinished:
+    agent: str
+    run_id: str
+    step: int
+    name: str
+    args: dict[str, Any]
+    error: bool
+    content: str  # what went back to the LLM (result JSON or error message)
+    seconds: float
+
+
+@dataclass(frozen=True)
+class RunFinished:
+    agent: str
+    run_id: str
+    steps: int
+    tool_calls: int
+    tool_errors: int
+    input_tokens: int
+    output_tokens: int
+    seconds: float
+    stopped: str
+
+
+@dataclass(frozen=True)
+class RunFailed:
+    agent: str
+    run_id: str
+    steps: int
+    error: BaseException
+    seconds: float
+
+
+Event = RunStarted | LLMFinished | ToolFinished | RunFinished | RunFailed

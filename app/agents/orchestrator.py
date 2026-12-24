@@ -9,9 +9,7 @@ loop, tools and memory are the harness's; nothing here is LangChain.
           -> AgentReply (reply text + tool calls for the frontend)
 """
 
-import logging
 import threading
-import time
 
 from starlette.concurrency import run_in_threadpool
 
@@ -19,10 +17,9 @@ from app.agents.llm import make_llm
 from app.agents.types import AgentReply, ToolCall
 from app.harness.agent import Agent
 from app.harness.memory import ConversationMemory
-from app.harness.types import Permission, RunResult
+from app.harness.types import Permission
+from app.observability import LogListener
 from app.tools.registry import registry
-
-logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     "You are a warehouse inventory assistant. Answer questions about inventory "
@@ -46,6 +43,8 @@ SYSTEM_PROMPT = (
 
 PERMISSIONS = {Permission.READ, Permission.WRITE}
 MAX_STEPS = 8
+# Token budget per turn. A normal turn uses 2-5k; this only stops runaways.
+MAX_TOKENS = 50_000
 
 # Conversations, by conversation id. Kept in RAM (lost on restart) and
 # separate from the agent, so rebuilding the agent keeps conversations.
@@ -72,30 +71,11 @@ def get_orchestrator() -> Agent:
                     registry=registry,
                     llm=make_llm(),
                     max_steps=MAX_STEPS,
+                    max_tokens=MAX_TOKENS,
                     memory=_memory,
+                    listeners=[LogListener()],  # logs every LLM call and tool call
                 )
     return _orchestrator
-
-
-def _run(user_message: str, conversation_id: str) -> RunResult:
-    agent = get_orchestrator()
-    started = time.perf_counter()
-    try:
-        result = agent.run(user_message, conversation_id=conversation_id)
-    except Exception as exc:
-        logger.error(
-            "[%s] conv=%s failed after %.1fs: %s: %s",
-            agent.name, conversation_id, time.perf_counter() - started, type(exc).__name__, exc,
-        )
-        raise
-    # One summary line per turn; step-by-step detail comes back with harness events.
-    errors = sum(r.error for r in result.tool_results)
-    logger.info(
-        "[%s] conv=%s steps=%d tools=%d (%d errors) tokens=%d in / %d out %.1fs stopped=%s",
-        agent.name, conversation_id, result.steps, len(result.tool_results), errors,
-        result.input_tokens, result.output_tokens, time.perf_counter() - started, result.stopped,
-    )
-    return result
 
 
 async def run_agent(user_message: str, conversation_id: str) -> AgentReply:
@@ -105,7 +85,8 @@ async def run_agent(user_message: str, conversation_id: str) -> AgentReply:
     Supabase client), so it runs in a worker thread: a slow LLM call does not
     block other requests.
     """
-    result = await run_in_threadpool(_run, user_message, conversation_id)
+    agent = get_orchestrator()
+    result = await run_in_threadpool(agent.run, user_message, conversation_id)
     return AgentReply(
         text=result.answer,
         tool_calls=[

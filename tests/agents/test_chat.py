@@ -104,3 +104,8 @@ def test_chat_tools_lists_the_registry():
     assert permissions["search_procurement_policy"] == "read"
     assert all(t["description"] for t in body["tools"])
 
+
+def test_orchestrator_has_a_token_budget(chat):
+    chat(FakeLLM([]))
+    agent = orchestrator.get_orchestrator()
+    assert (agent.max_steps, agent.max_tokens) == (8, 50_000)
