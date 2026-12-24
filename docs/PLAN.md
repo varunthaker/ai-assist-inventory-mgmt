@@ -14,7 +14,7 @@ manual planner run; there is no scheduled job.
 - **Agents:** orchestrator (chat), replenishment planner, order review agent,
   and later a forecasting agent.
 - **No MCP:** tools are plain Python functions, grouped by permission
-  (read, policy, write).
+  (read, write).
 - **Numbers come from code:** forecasts, order quantities, order values and
   required approvers are calculated in `app/domain/`, never by the LLM.
 - **Only a human approves orders**, through an endpoint, not through chat.
@@ -29,9 +29,11 @@ manual planner run; there is no scheduled job.
 | `forecasts`: sku, date, quantity, model, created_at | As planned | — |
 | `purchase_orders`: status + review_notes | Also `unit_price`, `total_value`, `required_approver`, `created_by`, `decided_by`, `decided_at`, `reject_reason` | Needed for the approval endpoints and the policy rules |
 | — | `suppliers.status` (approved / trial / probation), `suppliers.review_period_days` | The policy limits for trial/probation suppliers can be enforced in code; the review period is part of the order quantity |
-| Four agents built together | Orchestrator + planner + reviewer first, forecasting agent after | Smaller first multi-agent version; the forecasting agent is now judgement only |
-| Own harness (implied) | LangChain agent kept for now; own harness is step 3 | Build the data and rules first, so the harness has real work to run |
-| — | Logging of every agent turn (`app/observability/`) | See each LLM call and tool call; Langfuse can be added later to the same hook |
+| Four agents built together | Orchestrator + planner + reviewer first (step 3), forecasting agent after | Smaller first multi-agent version; the forecasting agent is now judgement only |
+| Orchestrator hands work to the other agents | The orchestrator has **no write permission**. Orders go through one workflow tool, `plan_orders`: planner → reviewer once per draft → code saves the notes | The LLM decides *whether* to order; code decides *how*, so the review can never be skipped |
+| Three permission groups: read, policy, write | **Two: read and write** (policy search is a read) | A permission says what can go wrong; only writing is risky |
+| Own harness (implied) | Own agent harness in `app/harness/` (step 3): tools with permissions, loop, memory, `Agent` class, events, shared token budget. LangChain removed; only its text splitter stays, for PDF chunking | Build the data and rules first (step 2), so the harness has real work to run; built by hand to learn how agents work |
+| — | Logging and tracing of every agent run: harness events + `LogListener`, run ids and parent run ids (`app/harness/events.py`, `app/observability/`) | See each LLM call and tool call, and follow one request through every agent. No external tracing service (Langfuse dropped) |
 
 ## Ordering logic
 
@@ -107,20 +109,41 @@ safety stock 20, reorder point 33. Horizon 12 days → forecast 30.
 ## Agents
 
 ```
-                 Orchestrator (chat with the user)
-              ┌──────────┼──────────┐
-       Forecasting     Planner     Review
-       (judgement)   (drafts PO)  (checks policy)
-                                       ↓
-                              Person approves (endpoint)
+User ─▶ Orchestrator (chat, memory)          READ + plan_orders
+              │ calls the tool plan_orders when the user asks to order
+              ▼
+        plan_orders (workflow: fixed steps in code, no LLM of its own)
+              ├─▶ Planner   READ + WRITE  → get_replenishment_plan → create_purchase_order (drafts)
+              ├─▶ Reviewer  READ          → once per draft: search_procurement_policy → OK / CONCERN
+              └─▶ code saves the notes as review_notes
+              ▼
+        drafts + notes back to the orchestrator → answer
+                                   ↓
+                     Person approves (endpoint, step 4)
 ```
 
-| Agent | Tool groups | Job |
-|---|---|---|
-| Orchestrator (exists) | read, policy, write | Talks to the user, hands work to the others |
-| Replenishment planner | read, write (drafts only) | Runs the ordering logic, creates draft orders, explains why |
-| Order review | read, policy | Checks drafts against the policy text, writes `review_notes`; cannot write orders |
-| Forecasting (later) | read | Judgement on the forecast: trends, uncertainty, "the reorder point may be too low"; changes nothing |
+| Agent | Tools | Memory | Job |
+|---|---|---|---|
+| Orchestrator (`app/agents/orchestrator.py`) | read + the `plan_orders` tool | last 5 questions | Talks to the user; answers from the read tools, or calls `plan_orders` when asked to order. Cannot create orders itself |
+| Replenishment planner (`app/agents/planner.py`) | read, write (drafts only) | none | Gets the plan, creates exactly the drafts it suggests, explains what was skipped and why |
+| Order review (`app/agents/reviewer.py`) | read | none | Checks one draft against the policy text, answers OK or CONCERN with citations. Cannot write; the workflow code saves its notes as `review_notes` |
+| Forecasting (later) | read | | Judgement on the forecast: trends, uncertainty, "the reorder point may be too low"; changes nothing |
+
+How they work together (`app/agents/workflows.py`, `app/harness/context.py`):
+
+- **Agent as a tool:** to the orchestrator, the whole workflow is one tool.
+- **Context isolation:** the planner gets a one-line brief, the reviewer only
+  the facts of one draft -- never the chat history.
+- **Facts from tool results:** the workflow takes the drafts from the
+  planner's `create_purchase_order` results, not from its text.
+- **One token budget per request** (50,000), shared by all agents.
+- **Trace tree:** each sub-agent run carries the orchestrator's run id as
+  its parent, so the logs show one request through every agent.
+- **No recursion:** only the orchestrator gets `plan_orders`, so agents cannot
+  call agents endlessly.
+
+A live run ("Order what we need") used about 17,000 tokens and 17 seconds in
+total: orchestrator 3.5k, planner 5.8k, three reviews 2.7k each.
 
 No agent can approve an order.
 
@@ -138,7 +161,7 @@ No agent can approve an order.
 
 | Endpoint | Purpose | Status |
 |---|---|---|
-| `POST /chat` | Orchestrator agent | done |
+| `POST /chat` | Orchestrator agent (also runs `plan_orders`) | done |
 | `/documents` | Policy PDFs for RAG | done |
 | `POST /planner/run` | Update forecasts, run the planner on demand | step 4 |
 | `GET /purchase-orders?status=draft` | Approval inbox | step 4 |
@@ -152,11 +175,11 @@ No agent can approve an order.
 | Step | Contents | Status |
 |---|---|---|
 | 1 | Remove MCP; tools as plain functions grouped by permission; `types.py` per folder; logging of every agent turn | **done** (merged) |
-| 2 | Sales history, forecasts, order workflow tables; ordering rules in `app/domain/` with tests; forecast tool | **done** (branch `step2-data-and-formulas`) |
-| 3 | Own agent harness: agent loop, tool permissions per agent, step and cost limits, tracing; orchestrator moved onto it | next |
-| 4 | Planner + review agents, planner and approval endpoints, sales upload, user roles for approval | |
+| 2 | Sales history, forecasts, order workflow tables; ordering rules in `app/domain/` with tests; forecast tool | **done** (merged) |
+| 3 | Own agent harness: tool permissions per agent, agent loop, memory, step and token limits, tracing; orchestrator moved onto it; **planner + review agents and the `plan_orders` workflow** | **done** (branch `step3-harness`) |
+| 4 | Planner and approval endpoints, sales upload, user roles for approval | |
 | 5 | Forecasting agent | |
-| 6 | Langfuse tracing; deploy | |
+| 6 | Deploy | |
 
 ## Open questions
 

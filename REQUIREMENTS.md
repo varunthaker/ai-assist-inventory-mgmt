@@ -7,8 +7,8 @@ documents). Built in two parts.
 
 ## Part 1 — Tools (structured data)
 
-Plain Python functions in `app/tools/`, grouped by permission (read, policy,
-write), backed by the Supabase tables (`suppliers`, `products`,
+Plain Python functions in `app/tools/`, grouped by permission (read, write),
+backed by the Supabase tables (`suppliers`, `products`,
 `purchase_orders`). MCP was used here first and removed on 2026-12-13: only
 our own agents call the tools, so the extra server hop was not needed.
 
@@ -58,8 +58,8 @@ How it is built:
   `tool_calls: [{name, args, result, error}]`. CORS enabled for the Vite dev
   server (`CORS_ORIGINS`). Frontend: plain React (no CopilotKit / AG-UI).
 - ~~Conversation memory~~ — **done (in RAM)**: `/chat` takes/returns
-  `conversation_id`; LangGraph `InMemorySaver`. Keeps the last 10 questions
-  (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers/tool calls. Lost on
+  `conversation_id`; own `ConversationMemory` (`harness/memory.py`). Keeps the
+  last 5 questions (`MAX_QUESTIONS`) with their answers/tool calls. Lost on
   restart. Later maybe: persist in Supabase, summarise long histories.
 - Auth on `/chat`, `/documents` — **deferred, maybe not needed**: the
   project runs locally. Required only if exposed publicly (e.g. ngrok).
@@ -80,4 +80,8 @@ and order review agent.
   `app/domain/` with tests; `get_demand_forecast` tool. (A calculated
   reorder point / safety stock from forecast errors was tried and dropped
   for simplicity -- a possible later improvement.)
-- Step 3 — next: own agent harness. Then the new agents.
+- Step 3 — **done** (branch `step3-harness`): own agent harness
+  (`app/harness/`), orchestrator moved onto it; planner and review agents and
+  the `plan_orders` workflow; LangChain removed (only its text splitter stays,
+  for PDF chunking). Details:
+  [docs/PLAN.md](docs/PLAN.md#agents).

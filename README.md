@@ -1,7 +1,7 @@
 # AI Warehouse Inventory Assistant
 
-A FastAPI backend with an LLM agent that answers warehouse questions by
-combining two kinds of knowledge:
+A FastAPI backend with LLM agents that answer warehouse questions and draft
+purchase orders, combining two kinds of knowledge:
 
 - **Structured data (tools)** — stock levels, low-stock reports, supplier
   lead times and purchase orders, from Supabase Postgres.
@@ -10,7 +10,13 @@ combining two kinds of knowledge:
 
 The agent decides per question which tools to use, and can combine them:
 *"Pallets are low — how many must I order and who approves it?"* uses stock,
-supplier and policy lookups in one answer.
+supplier and policy lookups in one answer. *"Order what we need"* starts a
+small multi-agent workflow: a planner drafts the orders, a reviewer checks
+each one against the policy, and a person approves them later.
+
+The agents run on an own harness (`app/harness/`), built without an agent
+framework to show how agents work: tools and permissions, the agent loop,
+memory, limits and tracing.
 
 The React frontend lives in a separate repository; this repo is the backend.
 Requirements and status: [REQUIREMENTS.md](REQUIREMENTS.md). Plan and ordering logic: [docs/PLAN.md](docs/PLAN.md).
@@ -21,8 +27,8 @@ One process on port 8000 serves everything:
 
 ```
                  ┌────────────────────── FastAPI (port 8000) ──────────────────────┐
- React app ────► │ POST /chat ─► orchestrator agent (LangChain) ─► tools            │
- (other repo)    │                     ▲                           read / policy / write
+ React app ────► │ POST /chat ─► orchestrator agent (own harness) ─► tools          │
+ (other repo)    │                     ▲                           read / write
                  │                     │ LLM (OpenAI / Groq)              │        │
                  │ POST /documents ─► RAG pipeline                        │        │
                  └──────────────────────────┬─────────────────────────────┼────────┘
@@ -31,10 +37,29 @@ One process on port 8000 serves everything:
 ```
 
 Tools are plain Python functions in `app/tools/`, grouped by permission:
-**read** (look at data), **policy** (search policy documents) and **write**
-(change data). Each agent is given only the groups it needs. Today there is
-one agent, the orchestrator behind `/chat`, which gets all three. The planned
-forecasting, planner and review agents will each get a narrower set.
+**read** (look at data and policy documents) and **write** (change data). A
+permission says what can go wrong: reading is harmless, writing is not. Each
+agent is given only the groups it needs, plus single tools by name.
+
+## Agents
+
+| Agent | Tools | Job |
+|---|---|---|
+| Orchestrator (`/chat`) | read + `plan_orders` | Talks to the user, remembers the last 5 questions. Cannot create orders itself |
+| Planner | read + write | Creates the draft orders the ordering rules calculate |
+| Reviewer | read | Checks one draft against the policy: OK or CONCERN, with citations |
+
+```
+/chat ─▶ orchestrator ──plan_orders──▶ planner ─▶ reviewer (per draft) ─▶ code saves review_notes
+                      ◀──── drafts + review notes ────┘
+```
+
+`plan_orders` (`app/agents/workflows.py`) is a tool to the orchestrator and a
+fixed workflow inside: the LLM decides *whether* to order, the code decides
+*how*, so the review is never skipped. The planner and reviewer start with a
+short brief, not the chat; all agents of one request share one token budget
+(50,000); every sub-agent run carries the id of the run that started it.
+Details: [docs/PLAN.md](docs/PLAN.md#agents).
 
 ## Structure
 
@@ -44,13 +69,26 @@ ai-asist-warehouse/
 │   ├── main.py            # FastAPI app, CORS, routes
 │   ├── config.py          # all settings, from .env
 │   ├── db.py              # Supabase client
-│   ├── agents/
-│   │   ├── orchestrator.py # the chat agent: model, memory, tool-call metadata
-│   │   ├── tooling.py      # wraps tool functions for LangChain (JSON results, errors)
-│   │   └── types.py        # ToolCall, AgentReply
+│   ├── harness/           # the agent harness, generic (knows nothing about warehouses)
+│   │   ├── tools.py       # Tool, ToolRegistry, ToolBox: schemas, permissions, safe execution
+│   │   ├── llm.py         # the LLM behind one method: complete(messages, tools)
+│   │   ├── loop.py        # the agent loop: LLM -> tools -> LLM ... -> answer; step + token limits
+│   │   ├── memory.py      # conversation memory (last 5 questions), one turn at a time
+│   │   ├── agent.py       # Agent: prompt + permissions + LLM + limits (+ memory)
+│   │   ├── events.py      # run events and listeners (tracing)
+│   │   ├── context.py     # the current run: run id + shared token budget
+│   │   └── types.py
+│   ├── agents/            # this project's agents, built on the harness
+│   │   ├── orchestrator.py # the chat agent behind /chat
+│   │   ├── planner.py      # replenishment planner: drafts orders
+│   │   ├── reviewer.py     # order review: checks one draft against the policy
+│   │   ├── workflows.py    # plan_orders: planner -> reviewer per draft -> save notes
+│   │   ├── llm.py          # make_llm(): the OpenAI client from settings
+│   │   └── types.py        # ToolCall, AgentReply, OrderPlanResult
 │   ├── tools/             # plain functions, grouped by permission
-│   │   ├── __init__.py    # READ_TOOLS, POLICY_TOOLS, WRITE_TOOLS, ALL_TOOLS
-│   │   ├── read.py        # list_products, get_stock_level, list_low_stock_items, check_supplier_lead_time
+│   │   ├── __init__.py    # READ_TOOLS, WRITE_TOOLS, ALL_TOOLS
+│   │   ├── read.py        # products, stock, low stock, supplier, forecast, replenishment plan
+│   │   ├── registry.py    # the ToolRegistry: every tool with its permission
 │   │   ├── policy.py      # search_procurement_policy (RAG)
 │   │   ├── write.py       # create_purchase_order (the only write)
 │   │   ├── types.py       # what the tools return (Product, SupplierInfo, PurchaseOrder, ...)
@@ -63,10 +101,9 @@ ai-asist-warehouse/
 │   ├── services/
 │   │   ├── replenishment.py # loads data, runs the rules, saves forecasts, suggests orders
 │   │   └── types.py         # ForecastUpdate, ReorderPlan
-│   ├── observability/     # logging for the app, tracing for every agent turn
+│   ├── observability/     # logging for the app, tracing for every agent run
 │   │   ├── logging.py     # setup_logging(): format + LOG_LEVEL
-│   │   ├── trace.py       # AgentTraceHandler: logs each LLM call, tool call and totals
-│   │   └── types.py       # TurnStats
+│   │   └── log_listener.py # LogListener: logs each LLM call, tool call and totals
 │   ├── routes/
 │   │   ├── health.py      # GET /health
 │   │   ├── chat.py        # POST /chat, GET /chat/tools
@@ -86,7 +123,7 @@ ai-asist-warehouse/
 ├── scripts/
 │   ├── seed_demo_data.py  # suppliers, products, 12 months of generated sales
 │   └── update_forecasts.py # 28-day forecasts; prints what to order
-├── tests/domain/         # pytest: forecast, reorder and approval formulas
+├── tests/                 # pytest, no API or database: harness, agents (fake LLM), tools, domain formulas
 ├── sample_docs/           # supplier-policy.pdf (+ .md source) for testing RAG
 ├── requirements.txt
 ├── .env.example           # copy to .env (gitignored) and fill in
@@ -168,15 +205,28 @@ manually after editing `.env`.
 
 ### Logging
 
-Every chat turn is logged in the server output — each LLM call, each tool call
-and the totals:
+Every agent run is logged in the server output — each LLM call, each tool
+call and the totals:
 
 ```
-17:20:19 INFO    [orchestrator] turn 43bb conv=abc12345 "Is PAL-STD-001 low?"
+17:20:19 INFO    [orchestrator] run 43bb12cd conv=abc12345 "Is PAL-STD-001 low?"
 17:20:19 INFO    [orchestrator] llm #1 1.4s 540 tok -> get_stock_level
 17:20:19 INFO    [orchestrator]   tool get_stock_level {"sku": "PAL-STD-001"} 0.21s ok
 17:20:19 INFO    [orchestrator] llm #2 2.1s 960 tok -> answer
-17:20:19 INFO    [orchestrator] done 43bb 2 llm calls, 1 tool, 1500 tok (1400 in / 100 out), 3.8s
+17:20:19 INFO    [orchestrator] done 43bb12cd 2 llm calls, 1 tool, 1500 tok (1400 in / 100 out), 3.8s
+```
+
+With several agents, each sub-agent's run names its parent (shortened):
+
+```
+[orchestrator] run 0f5da8b0 conv=d571f937 "Order what we need"
+[orchestrator] llm #1 1.0s 1374 tok -> plan_orders
+[planner] run b92bb1ea parent=0f5da8b0 "Create the draft purchase orders needed now."
+[planner] llm #2 1.2s 1957 tok -> create_purchase_order, create_purchase_order, create_purchase_order
+[reviewer] run 3ac7883a parent=0f5da8b0 "Review this draft purchase order: {...}"
+[reviewer] llm #1 1.2s 1329 tok -> search_procurement_policy, check_supplier_lead_time
+[orchestrator]   tool plan_orders {} 13.84s ok
+[orchestrator] done 0f5da8b0 2 llm calls, 1 tool, 3473 tok (3286 in / 187 out), 16.5s
 ```
 
 `LOG_LEVEL` in `.env` sets the detail. Each level also shows every more important level (the rows below it):
@@ -184,14 +234,18 @@ and the totals:
 | `LOG_LEVEL` | Shows |
 |---|---|
 | `DEBUG` | everything below, plus the message sent to the model, its full answer and full tool results |
-| `INFO` (default) | one line per LLM call and tool call, totals per turn |
+| `INFO` (default) | one line per LLM call and tool call, totals per run |
 | `WARNING` | tool errors (the model got an error back, e.g. an unknown SKU) |
-| `ERROR` | failed LLM calls, crashed tools, failed turns |
+| `ERROR` | failed LLM calls, crashed tools, failed runs |
 
-Libraries (`httpx`, `openai`, `langchain`) stay at `WARNING` whatever the
-level. The logging lives in `app/observability/`: `AgentTraceHandler` is a
-LangChain callback handler, so any agent reuses it by passing it in
-`callbacks`, and other handlers (e.g. Langfuse) can be added to the same list.
+Libraries (`httpx`, `openai`, ...) stay at `WARNING` whatever the level.
+
+**Tracing.** The harness reports every step of a run as an event
+(`app/harness/events.py`); `LogListener` (`app/observability/`) turns the
+events into these lines, and every agent gets it with
+`listeners=[LogListener()]`. Each run has an id, and a sub-agent's run also
+carries the id of the run that called it, so one request can be followed
+through every agent in the logs. No external tracing service is used.
 
 ## API
 
@@ -230,7 +284,7 @@ curl -X POST http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
 
 - **Conversations:** omit `conversation_id` to start a new one; send the
   returned id with follow-ups so "order 20 of those" works. The agent remembers
-  the **last 10 questions** (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers
+  the **last 5 questions** (`MAX_QUESTIONS` in `harness/memory.py`) with their answers
   and tool calls. History is kept in server memory and is **lost on restart**.
 - **`tool_calls`:** the tools called this turn, in order, with their JSON
   results — for rendering tables, order cards and citations. `error: true`
@@ -240,8 +294,9 @@ curl -X POST http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
 
 ### `GET /chat/tools`
 
-The tools the agent can use, with their permission group (`read`, `policy`,
-`write`) — no LLM call.
+The tools the orchestrator can use, with their permission (`read` or `write`)
+— no LLM call. `create_purchase_order` is not among them: only the planner
+has it.
 
 ### Documents (RAG)
 
@@ -262,13 +317,15 @@ password-protected PDFs and scans with no text layer (422 — scans would need O
 
 | Tool | Group | Input | Returns |
 |---|---|---|---|
-| `list_products` | read | — | every product with stock, threshold and unit price (EUR) |
-| `get_stock_level` | read | `sku` | name, quantity, unit, threshold, unit price |
+| `list_products` | read | — | every product with stock, reorder point, safety stock and unit price (EUR) |
+| `get_stock_level` | read | `sku` | name, quantity, unit, reorder point, unit price |
 | `list_low_stock_items` | read | `category?` | products below their reorder point, with shortfall |
 | `get_demand_forecast` | read | `sku`, `days?` (1–28, default 7) | expected units per day and in total, from the stored forecast |
+| `get_replenishment_plan` | read | — | per product: order needed?, quantity, value, approver, allowed (with reasons) — calculated, creates nothing |
 | `check_supplier_lead_time` | read | `sku` | supplier name, lead time, minimum order quantity, email |
-| `create_purchase_order` | write | `sku`, `quantity` | new order id and status. Rejects unknown SKUs, quantity ≤ 0, and quantities below the supplier minimum. The agent only uses it when explicitly asked |
-| `search_procurement_policy` | policy | `query`, `top_k?` (1–5, default 3) | most relevant passages with source file, pages and similarity; "no relevant passage" below 0.2 similarity |
+| `search_procurement_policy` | read | `query`, `top_k?` (1–5, default 3) | most relevant passages with source file, pages and similarity; "no relevant passage" below 0.2 similarity |
+| `create_purchase_order` | write | `sku`, `quantity` | new draft order with value and required approver. Rejects unknown SKUs, quantity ≤ 0, quantities below the supplier minimum and orders over a trial/probation supplier's limit. Only the planner has it |
+| `plan_orders` | write (orchestrator only, granted by name) | — | runs planner → reviewer per draft; returns the drafts with review notes |
 
 ## How ordering works
 
@@ -325,17 +382,19 @@ A tool is an ordinary Python function in `app/tools/`:
   as a failed tool call, which it can explain or retry. Arguments that fail
   validation are handled the same way, with the details.
 
-`agents/tooling.py` does the wrapping for LangChain, so the tool functions
-themselves know nothing about LangChain or any agent.
+The harness (`harness/tools.py`) builds each tool's schema from the function
+and runs it safely, so the tool functions themselves know nothing about any
+agent.
 
 Each folder keeps its data classes in `types.py` and its logic in the other
 files.
 
 ### Adding a tool
 
-1. Write the function in the file for its permission (`read.py`, `policy.py`
-   or `write.py`).
-2. Add it to that group's list in `app/tools/__init__.py`.
+1. Write the function in the file for its topic (`read.py`, `policy.py` or
+   `write.py`).
+2. Add it to its permission's list (`READ_TOOLS` or `WRITE_TOOLS`) in
+   `app/tools/__init__.py`. Every agent with that permission gets it.
 3. Save — `--reload` restarts the server. `curl http://127.0.0.1:8000/chat/tools`
    lists it.
 
@@ -357,5 +416,7 @@ files.
   ngrok) lets anyone chat, create purchase orders, and upload/delete/search
   documents — stop the tunnel when not in use.
 - **Conversation history is in memory** and lost on restart.
+- **`plan_orders` twice at the same moment** (two users) could draft the same
+  product twice. One after the other is safe: drafts count as "on order".
 - **Re-upload is two steps** (delete old chunks, insert new). If the insert
   fails, the old version is already gone — the error says to re-upload.

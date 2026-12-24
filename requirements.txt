@@ -3,13 +3,11 @@ uvicorn
 supabase
 python-dotenv
 
-# Agent
-langchain
-langchain-openai
-
-# RAG: PDF upload -> chunk -> embed (openai: embeddings client)
+# Agents (own harness, app/harness/) and RAG embeddings: the OpenAI client
 openai
+
+# RAG: PDF upload -> chunk -> embed
 python-multipart
 pypdf
-langchain-text-splitters
+langchain-text-splitters  # only the text splitter, for chunking; no agent framework
 tiktoken

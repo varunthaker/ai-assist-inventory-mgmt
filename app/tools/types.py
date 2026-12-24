@@ -111,3 +111,33 @@ class PurchaseOrder(BaseModel):
     )
     supplier_name: str | None = None
     created_at: str
+
+
+class ReplenishmentLine(BaseModel):
+    sku: str
+    name: str
+    supplier: str | None = None
+    on_hand: int = Field(description="Units in stock now.")
+    on_order: int = Field(description="Units already on draft or recent approved orders.")
+    reorder_point: int | None = Field(
+        default=None, description="Order when on hand + on order falls below this."
+    )
+    needs_order: bool = Field(description="True when on hand + on order is below the reorder point.")
+    quantity: int = Field(description="Units to order now (calculated); 0 when nothing is needed.")
+    unit_price: float | None = Field(default=None, description="Price per unit in EUR.")
+    total_value: float | None = Field(default=None, description="quantity x unit_price, EUR.")
+    required_approver: str | None = Field(
+        default=None,
+        description="'none', 'warehouse_manager' or 'operations_director', from the policy.",
+    )
+    allowed: bool = Field(
+        description="False when the order may not be created (e.g. a supplier limit, no price)."
+    )
+    reasons: list[str] = Field(
+        default_factory=list, description="Why an order is not allowed or not possible."
+    )
+
+
+class ReplenishmentPlan(BaseModel):
+    to_order: int = Field(description="Products that need an order and may get one now.")
+    lines: list[ReplenishmentLine] = Field(description="One line per product.")
