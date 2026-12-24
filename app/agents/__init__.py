@@ -1,1 +1,1 @@
-"""Agents: each one is a system prompt plus the tool groups it may use."""
+"""Agents: each one is a harness Agent -- a prompt, permissions, an LLM and limits."""

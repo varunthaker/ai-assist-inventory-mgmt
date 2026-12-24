@@ -7,5 +7,6 @@ app/agents/ connect it to this project.
     llm.py    -- the LLM behind one method: complete(messages, tools)
     loop.py   -- the agent loop: LLM -> tools -> LLM ... -> answer
     memory.py -- remember each conversation (last 5 questions), one turn at a time
+    agent.py  -- an Agent: prompt + permissions + LLM + limits (+ memory)
     types.py  -- shared data shapes (Permission, ToolResult, LLMReply, RunResult, ...)
 """
