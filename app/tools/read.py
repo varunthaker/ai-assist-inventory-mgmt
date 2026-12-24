@@ -1,28 +1,41 @@
-"""READ tools: products, stock levels, low-stock report, suppliers.
+"""READ tools: products, stock levels, low-stock report, suppliers, forecasts.
 
 They look at data and change nothing. A failure raises ToolError, whose
 message goes back to the model.
 """
 
+from datetime import date
 from typing import Annotated
 
 from pydantic import Field
 
 from app.db import get_supabase
 from app.tools.errors import ToolError
-from app.tools.types import Product, ProductList, LowStockItem, LowStockReport, SupplierInfo
+from app.tools.types import (
+    DemandForecast,
+    ForecastDay,
+    LowStockItem,
+    LowStockReport,
+    Product,
+    ProductList,
+    SupplierInfo,
+)
 
 # Columns exposed to the agent. Kept explicit rather than "*" so internal
 # fields (id, supplier_id, timestamps) stay out of the LLM's context.
-PRODUCT_COLUMNS = "sku, name, category, quantity, reorder_threshold, unit, unit_price"
+PRODUCT_COLUMNS = (
+    "sku, name, category, quantity, reorder_point, safety_stock, unit, unit_price"
+)
+
+FORECAST_MODEL = "weekday_moving_average"  # as saved by app/services/replenishment.py
 
 
 
 
 def list_products() -> ProductList:
     """List every product in the warehouse inventory. Returns each product's SKU, name,
-    category, current quantity on hand, the reorder threshold at which it should be
-    restocked, its unit of measure and its unit price in EUR. Use this for questions
+    category, current quantity on hand, its reorder point (restock below this) and
+    safety stock, its unit of measure and its unit price in EUR. Use this for questions
     about the whole inventory; prefer get_stock_level for one product and
     list_low_stock_items for what needs restocking.
     """
@@ -74,9 +87,10 @@ def list_low_stock_items(
     ] = None,
 ) -> LowStockReport:
     """List products that are low on stock, i.e. whose quantity on hand is below their
-    reorder threshold, optionally filtered to one category (e.g. 'packaging', 'pallets',
-    'safety'). Each item includes the shortfall (threshold minus quantity) and its unit
-    price in EUR. Use this for questions like 'what needs reordering?' or 'what is
+    reorder point, optionally filtered to one category (e.g. 'packaging', 'pallets',
+    'safety'). Each item includes the shortfall (reorder point minus quantity) and its
+    unit price in EUR. Products without a reorder point are listed in not_set and are
+    not judged. Use this for questions like 'what needs reordering?' or 'what is
     running low?'.
     """
     try:
@@ -89,14 +103,16 @@ def list_low_stock_items(
         raise ToolError(f"Could not query products: {type(exc).__name__}: {exc}") from exc
 
     # PostgREST cannot compare two columns in a filter, so the
-    # quantity < reorder_threshold check happens here. Fine at this scale;
+    # quantity < reorder_point check happens here. Fine at this scale;
     # move it into a SQL view or function if the catalogue grows large.
+    rows = result.data or []
     items = [
-        LowStockItem(**row, shortfall=row["reorder_threshold"] - row["quantity"])
-        for row in result.data or []
-        if row["quantity"] < row["reorder_threshold"]
+        LowStockItem(**row, shortfall=row["reorder_point"] - row["quantity"])
+        for row in rows
+        if row["reorder_point"] is not None and row["quantity"] < row["reorder_point"]
     ]
-    return LowStockReport(category=category, count=len(items), items=items)
+    not_set = [row["sku"] for row in rows if row["reorder_point"] is None]
+    return LowStockReport(category=category, count=len(items), items=items, not_set=not_set)
 
 
 def check_supplier_lead_time(
@@ -138,4 +154,57 @@ def check_supplier_lead_time(
         lead_time_days=supplier["lead_time_days"],
         min_order_qty=supplier["min_order_qty"],
         contact_email=supplier["contact_email"],
+    )
+
+
+def get_demand_forecast(
+    sku: Annotated[str, Field(description="Product SKU, e.g. 'PAL-STD-001'.")],
+    days: Annotated[
+        int, Field(description="How many days ahead, starting today (1-28).", ge=1, le=28)
+    ] = 7,
+) -> DemandForecast:
+    """Get the demand forecast for one product: expected units sold per day for the
+    next days (default 7, up to 28) and the total. The forecast is calculated from sales
+    history (average of the same weekday over the last 8 weeks), not estimated by you.
+    Use this for questions like 'how many pallets will we need next week?' or 'what
+    demand do we expect for boxes?'.
+    """
+    sku = sku.strip().upper()
+    client = get_supabase()
+    try:
+        product = (
+            client.table("products").select("name, unit").eq("sku", sku).limit(1).execute()
+        )
+        if not product.data:
+            raise ToolError(f"No product with SKU '{sku}'.")
+        rows = (
+            client.table("forecasts")
+            .select("forecast_date, quantity")
+            .eq("sku", sku)
+            .eq("model", FORECAST_MODEL)
+            .gte("forecast_date", date.today().isoformat())
+            .order("forecast_date")
+            .limit(days)
+            .execute()
+            .data
+        )
+    except ToolError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"Could not load forecast for {sku}: {type(exc).__name__}: {exc}") from exc
+
+    if not rows:
+        raise ToolError(
+            f"No forecast stored for {sku} from today on. The forecasts are created by "
+            "python -m scripts.update_forecasts."
+        )
+    daily = [ForecastDay(day=r["forecast_date"], quantity=float(r["quantity"])) for r in rows]
+    return DemandForecast(
+        sku=sku,
+        product_name=product.data[0]["name"],
+        unit=product.data[0]["unit"],
+        model=FORECAST_MODEL,
+        days=len(daily),
+        total=round(sum(d.quantity for d in daily), 2),
+        daily=daily,
     )

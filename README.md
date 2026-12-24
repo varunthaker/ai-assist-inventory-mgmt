@@ -55,6 +55,14 @@ ai-asist-warehouse/
 │   │   ├── write.py       # create_purchase_order (the only write)
 │   │   ├── types.py       # what the tools return (Product, SupplierInfo, PurchaseOrder, ...)
 │   │   └── errors.py      # ToolError
+│   ├── domain/            # formulas, no database or LLM (tested in tests/domain/)
+│   │   ├── forecast.py    # weekday moving average (last 8 same weekdays)
+│   │   ├── reorder.py     # when to order, how much, what is already on order
+│   │   ├── approval.py    # policy limits: approver by value, trial/probation suppliers
+│   │   └── types.py
+│   ├── services/
+│   │   ├── replenishment.py # loads data, runs the rules, saves forecasts, suggests orders
+│   │   └── types.py         # ForecastUpdate, ReorderPlan
 │   ├── observability/     # logging for the app, tracing for every agent turn
 │   │   ├── logging.py     # setup_logging(): format + LOG_LEVEL
 │   │   ├── trace.py       # AgentTraceHandler: logs each LLM call, tool call and totals
@@ -75,6 +83,10 @@ ai-asist-warehouse/
 │   ├── schema.sql              # suppliers / products / purchase_orders
 │   ├── sop_documents.sql       # pgvector + document chunks table + index
 │   └── match_sop_documents.sql # similarity search function
+├── scripts/
+│   ├── seed_demo_data.py  # suppliers, products, 12 months of generated sales
+│   └── update_forecasts.py # 28-day forecasts; prints what to order
+├── tests/domain/         # pytest: forecast, reorder and approval formulas
 ├── sample_docs/           # supplier-policy.pdf (+ .md source) for testing RAG
 ├── requirements.txt
 ├── .env.example           # copy to .env (gitignored) and fill in
@@ -102,6 +114,21 @@ Run these once, in order. All are safe to re-run.
 | `sql/schema.sql` | `suppliers`, `products`, `purchase_orders` |
 | `sql/sop_documents.sql` | the pgvector extension, the `sop_documents` chunk table, an HNSW index |
 | `sql/match_sop_documents.sql` | `match_sop_documents()` — the similarity search (the REST client cannot sort by vector distance itself) |
+| `sql/add_unit_price.sql` | `products.unit_price` (EUR) with sample prices |
+| `sql/sales_and_forecasts.sql` | `sales_history` (daily sales per SKU) and `forecasts` |
+| `sql/replenishment_fields.sql` | `reorder_point` and `safety_stock` (set per product) on `products`; `status` and `review_period_days` on `suppliers` |
+| `sql/purchase_order_workflow.sql` | order statuses `draft` / `approved` / `rejected`, price, value, required approver, decision fields; converts existing `pending` orders to `draft` |
+
+Then load the demo data (suppliers, products and 12 months of generated daily
+sales; safe to re-run):
+
+```bash
+python -m scripts.seed_demo_data
+python -m scripts.update_forecasts # forecasts from the sales; prints what to order
+```
+
+and upload the policy document once: `/docs` → `POST /documents` →
+`sample_docs/supplier-policy.pdf`.
 
 `vector(1536)` in the SQL must match the embedding model. Changing the model
 means changing that number, recreating the table and re-uploading every PDF.
@@ -237,10 +264,33 @@ password-protected PDFs and scans with no text layer (422 — scans would need O
 |---|---|---|---|
 | `list_products` | read | — | every product with stock, threshold and unit price (EUR) |
 | `get_stock_level` | read | `sku` | name, quantity, unit, threshold, unit price |
-| `list_low_stock_items` | read | `category?` | products below their reorder threshold, with shortfall |
+| `list_low_stock_items` | read | `category?` | products below their reorder point, with shortfall |
+| `get_demand_forecast` | read | `sku`, `days?` (1–28, default 7) | expected units per day and in total, from the stored forecast |
 | `check_supplier_lead_time` | read | `sku` | supplier name, lead time, minimum order quantity, email |
 | `create_purchase_order` | write | `sku`, `quantity` | new order id and status. Rejects unknown SKUs, quantity ≤ 0, and quantities below the supplier minimum. The agent only uses it when explicitly asked |
 | `search_procurement_policy` | policy | `query`, `top_k?` (1–5, default 3) | most relevant passages with source file, pages and similarity; "no relevant passage" below 0.2 similarity |
+
+## How ordering works
+
+Each product has two values set by hand (`products`): a **reorder point** and
+a **safety stock**. The forecast is the only number that changes with demand.
+All numbers come from code (`app/domain/`), never from the LLM.
+
+| Step | Rule |
+|---|---|
+| Forecast | per weekday, the average of the last 8 same weekdays (`python -m scripts.update_forecasts` saves the next 28 days) |
+| When to order | stock on hand + on order < reorder point |
+| How much | forecast over (lead time + review period) + safety stock − on hand − on order, at least the supplier minimum |
+| Approval | up to EUR 1,000 none, up to 5,000 Warehouse Manager, above Operations Director; suppliers on trial max EUR 2,500, on probation max EUR 1,000 |
+
+Example: 2.5 sold per day, lead time 5 + review period 7 = 12 days → forecast
+30; safety stock 20; 25 on hand → 30 + 20 − 25 = **25** to order (at least
+the minimum of 10). A sensible reorder point is lead-time demand + safety
+stock: 2.5 × 5 + 20 ≈ 33.
+
+"On order" counts draft orders and approved orders younger than the lead
+time (older ones are assumed delivered). Tests: `pip install -r
+requirements-dev.txt && pytest`.
 
 ## How RAG works here
 

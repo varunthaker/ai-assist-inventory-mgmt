@@ -71,6 +71,13 @@ How it is built:
 
 Plan: forecast → replenishment plan → policy review → human approval →
 purchase order, with an orchestrator, forecasting agent, replenishment planner
-and order review agent. Step 1 (remove MCP, tools grouped by permission) is
-done. Next: the database changes (`sales_history`, `forecasts`, purchase order
-statuses).
+and order review agent.
+
+- Step 1 — **done**: MCP removed, tools grouped by permission, logging.
+- Step 2 — **done**: `sales_history` (12 months, generated), `forecasts`,
+  purchase order statuses (draft / approved / rejected); reorder point and
+  safety stock set per product, order quantity from the forecast; rules in
+  `app/domain/` with tests; `get_demand_forecast` tool. (A calculated
+  reorder point / safety stock from forecast errors was tried and dropped
+  for simplicity -- a possible later improvement.)
+- Step 3 — next: own agent harness. Then the new agents.

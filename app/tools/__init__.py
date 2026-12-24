@@ -16,13 +16,20 @@ to that module's list below.
 from app.tools.policy import search_procurement_policy
 from app.tools.read import (
     check_supplier_lead_time,
+    get_demand_forecast,
     get_stock_level,
     list_low_stock_items,
     list_products,
 )
 from app.tools.write import create_purchase_order
 
-READ_TOOLS = [list_products, get_stock_level, list_low_stock_items, check_supplier_lead_time]
+READ_TOOLS = [
+    list_products,
+    get_stock_level,
+    list_low_stock_items,
+    check_supplier_lead_time,
+    get_demand_forecast,
+]
 POLICY_TOOLS = [search_procurement_policy]
 WRITE_TOOLS = [create_purchase_order]
 
