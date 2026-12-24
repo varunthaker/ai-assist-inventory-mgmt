@@ -13,7 +13,7 @@ The agent decides per question which tools to use, and can combine them:
 supplier and policy lookups in one answer.
 
 The React frontend lives in a separate repository; this repo is the backend.
-Requirements and status: [REQUIREMENTS.md](REQUIREMENTS.md).
+Requirements and status: [REQUIREMENTS.md](REQUIREMENTS.md). Plan and ordering logic: [docs/PLAN.md](docs/PLAN.md).
 
 ## Architecture
 
