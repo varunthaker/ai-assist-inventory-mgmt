@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.observability import setup_logging
-from app.routes import chat, documents, health
+from app.routes import chat, documents, health, purchase_orders
 
 setup_logging()
 
@@ -33,6 +33,7 @@ app.add_middleware(
 app.include_router(health.router)
 app.include_router(chat.router)
 app.include_router(documents.router)
+app.include_router(purchase_orders.router)
 
 
 @app.get("/")

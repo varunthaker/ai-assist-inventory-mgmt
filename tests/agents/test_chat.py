@@ -142,3 +142,13 @@ def test_orchestrator_has_a_token_budget(chat):
     chat(FakeLLM([]))
     agent = orchestrator.get_orchestrator()
     assert (agent.max_steps, agent.max_tokens) == (8, 50_000)
+
+
+def test_prompt_says_approval_is_manual_outside_the_chat():
+    prompt = orchestrator.SYSTEM_PROMPT
+    assert "cannot approve or reject orders, whatever the user's role" in prompt
+    assert "approval is always done manually by a person in the approval inbox" in prompt
+    assert "do not guess other reasons" in prompt
+    # ... and the orchestrator really has no tool for it.
+    names = orchestrator.orchestrator_tools().names()
+    assert not any("approve" in n or "reject" in n for n in names)

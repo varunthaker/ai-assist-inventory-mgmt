@@ -58,7 +58,9 @@ def create_purchase_order(
 
     # Value and required approver come from code (app/domain/approval.py),
     # so the stored order and the agent's answer agree with the policy.
-    order_values: dict = {"sku": sku, "quantity": quantity}
+    # Only agents have this tool (the planner), so every order it creates is
+    # marked as theirs: the approval inbox shows where a draft came from.
+    order_values: dict = {"sku": sku, "quantity": quantity, "created_by": "agent"}
     if row["unit_price"] is not None:
         total = round(quantity * float(row["unit_price"]), 2)
         check = check_order(total, (supplier or {}).get("status") or "approved")
