@@ -18,18 +18,23 @@ Rules:
 - Every tool call gets exactly one tool message with its tool_call_id; the API
   rejects the next request otherwise.
 - max_steps stops a model that keeps calling tools forever.
-- max_tokens (optional) limits cost: once a run has used that many tokens, it
-  stops before the next LLM call. Checked there -- not right after a reply --
+- The token budget limits cost: once the budget is used, the run stops
+  before the next LLM call. The budget is either given (shared with the run
+  that started this one, app/harness/context.py) or made from max_tokens.
+  Checked before a call -- not right after a reply --
   so the last tool calls always have their results and the saved history
   stays valid. An answer that crosses the budget is still returned.
 - An error from the LLM API itself (network, key) raises: nothing for the
   model to correct.
 - Every step is reported as an event (app/harness/events.py) for logging.
+- While it runs, the run is the "current run" (run id + budget), so a tool
+  that starts another agent can pass both on (app/harness/context.py).
 """
 
 import time
 from typing import Any
 
+from app.harness.context import Budget, RunContext, run_context
 from app.harness.events import Tracer
 from app.harness.llm import LLM
 from app.harness.tools import ToolBox
@@ -53,12 +58,15 @@ def run_loop(
     max_steps: int = 8,
     tracer: Tracer | None = None,
     max_tokens: int | None = None,
+    budget: Budget | None = None,
 ) -> RunResult:
     """Run one turn. Events go to the tracer's listeners (none if no tracer).
 
-    max_tokens: token budget for this run (input + output); None = no limit.
+    budget: a shared budget (from the run that started this one); it wins.
+    max_tokens: otherwise, a budget for this run alone; None = no limit.
     """
     tracer = tracer or Tracer("agent")
+    budget = budget if budget is not None else Budget(max_tokens)
     started = time.perf_counter()
     tracer.emit(
         RunStarted,
@@ -68,9 +76,10 @@ def run_loop(
     )
     state = {"steps": 0}
     try:
-        result = _loop(
-            llm, toolbox, system_prompt, history, user_message, max_steps, max_tokens, tracer, state
-        )
+        with run_context(RunContext(run_id=tracer.run_id, budget=budget)):
+            result = _loop(
+                llm, toolbox, system_prompt, history, user_message, max_steps, budget, tracer, state
+            )
     except Exception as exc:  # the LLM API failed: report it, then let it raise
         tracer.emit(RunFailed, steps=state["steps"], error=exc, seconds=time.perf_counter() - started)
         raise
@@ -94,7 +103,7 @@ def _loop(
     history: list[dict[str, Any]],
     user_message: str,
     max_steps: int,
-    max_tokens: int | None,
+    budget: Budget,
     tracer: Tracer,
     state: dict[str, int],
 ) -> RunResult:
@@ -116,10 +125,11 @@ def _loop(
         )
 
     for step in range(1, max_steps + 1):
-        # Budget: checked before each LLM call (after the previous tools ran).
-        if max_tokens is not None and input_tokens + output_tokens >= max_tokens:
+        # Budget: checked before each LLM call (after the previous tools ran,
+        # which may have been sub-agents spending the same budget).
+        if budget.exhausted:
             return stop(
-                f"I stopped because this request used its budget of {max_tokens:,} tokens. "
+                f"I stopped because this request used its budget of {budget.limit:,} tokens. "
                 "Please try a narrower question.",
                 step - 1,
                 "budget",
@@ -141,6 +151,7 @@ def _loop(
         )
         input_tokens += reply.input_tokens
         output_tokens += reply.output_tokens
+        budget.add(reply.input_tokens + reply.output_tokens)
         new_messages.append(reply.to_message())
 
         if not reply.tool_calls:  # an answer, no more tools: done

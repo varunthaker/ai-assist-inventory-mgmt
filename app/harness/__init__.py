@@ -9,5 +9,6 @@ app/agents/ connect it to this project.
     memory.py -- remember each conversation (last 5 questions), one turn at a time
     agent.py  -- an Agent: prompt + permissions + LLM + limits (+ memory)
     events.py -- what happens in a run, reported to listeners (logging, ...)
+    context.py -- the current run (id + shared token budget), for agents calling agents
     types.py  -- shared data shapes (Permission, ToolResult, LLMReply, RunResult, ...)
 """

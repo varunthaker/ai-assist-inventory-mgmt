@@ -15,6 +15,7 @@ Memory: the agent the user talks to has one, so follow-ups work. Sub-agents
 have none: each run is a fresh task with a short brief (context isolation).
 """
 
+from app.harness.context import Budget
 from app.harness.events import Listener, Tracer
 from app.harness.llm import LLM
 from app.harness.loop import run_loop
@@ -43,7 +44,7 @@ class Agent:
         self.toolbox = registry.toolbox(self.permissions)
         self.llm = llm
         self.max_steps = max_steps
-        self.max_tokens = max_tokens  # token budget per run; None = no limit
+        self.max_tokens = max_tokens  # token budget per run (unless given a shared one)
         self.memory = memory
         self.listeners = list(listeners)  # receive this agent's events (e.g. logging)
 
@@ -52,11 +53,14 @@ class Agent:
         user_message: str,
         conversation_id: str | None = None,
         parent_run_id: str | None = None,
+        budget: Budget | None = None,
     ) -> RunResult:
         """One turn: (load history) -> loop -> (save history).
 
         parent_run_id: the run that called this agent, if any (sub-agents), so
         traces show who called whom.
+        budget: the caller's budget, shared (sub-agents); without it the run
+        gets its own budget of max_tokens.
 
         Raises whatever the LLM API raises; then nothing is saved, so the
         conversation stays as it was before the failed turn.
@@ -68,17 +72,19 @@ class Agent:
             conversation_id=conversation_id,
         )
         if self.memory is None:
-            return self._loop([], user_message, tracer)
+            return self._loop([], user_message, tracer, budget)
 
         if not conversation_id:
             raise ValueError(f"Agent '{self.name}' has memory: run() needs a conversation_id.")
         with self.memory.lock(conversation_id):  # one turn at a time per conversation
             history = self.memory.load(conversation_id)
-            result = self._loop(history, user_message, tracer)
+            result = self._loop(history, user_message, tracer, budget)
             self.memory.save(conversation_id, history + result.new_messages)
         return result
 
-    def _loop(self, history: list[dict], user_message: str, tracer: Tracer) -> RunResult:
+    def _loop(
+        self, history: list[dict], user_message: str, tracer: Tracer, budget: Budget | None
+    ) -> RunResult:
         return run_loop(
             llm=self.llm,
             toolbox=self.toolbox,
@@ -87,5 +93,6 @@ class Agent:
             user_message=user_message,
             max_steps=self.max_steps,
             max_tokens=self.max_tokens,
+            budget=budget,
             tracer=tracer,
         )
