@@ -13,7 +13,14 @@ class Product(BaseModel):
     name: str
     category: str | None = None
     quantity: int = Field(description="Units currently on hand.")
-    reorder_threshold: int = Field(description="Restock when quantity falls below this.")
+    reorder_point: int | None = Field(
+        default=None,
+        description="Set per product: restock when quantity falls below this. Null if not set.",
+    )
+    safety_stock: int | None = Field(
+        default=None,
+        description="Set per product: buffer still in stock when a delivery arrives.",
+    )
     unit: str | None = Field(default=None, description="Unit of measure, e.g. 'pcs', 'rolls'.")
     unit_price: float | None = Field(
         default=None, description="Price per unit in EUR; null if unknown."
@@ -26,13 +33,17 @@ class ProductList(BaseModel):
 
 
 class LowStockItem(Product):
-    shortfall: int = Field(description="reorder_threshold minus quantity.")
+    shortfall: int = Field(description="reorder_point minus quantity.")
 
 
 class LowStockReport(BaseModel):
     category: str | None = Field(description="The category filter used, or null for all.")
     count: int
     items: list[LowStockItem]
+    not_set: list[str] = Field(
+        default_factory=list,
+        description="SKUs with no reorder point set; not judged low or ok.",
+    )
 
 
 class SupplierInfo(BaseModel):
@@ -46,6 +57,21 @@ class SupplierInfo(BaseModel):
         default=None, description="Smallest quantity this supplier accepts per order."
     )
     contact_email: str | None = None
+
+
+class ForecastDay(BaseModel):
+    day: str = Field(description="Date, YYYY-MM-DD.")
+    quantity: float = Field(description="Expected units sold that day.")
+
+
+class DemandForecast(BaseModel):
+    sku: str
+    product_name: str
+    unit: str | None = None
+    model: str = Field(description="Forecast method, e.g. 'weekday_moving_average'.")
+    days: int
+    total: float = Field(description="Expected units sold over all the days.")
+    daily: list[ForecastDay]
 
 
 class PolicyPassage(BaseModel):
@@ -75,6 +101,13 @@ class PurchaseOrder(BaseModel):
     unit_price: float | None = Field(
         default=None, description="Price per unit in EUR; null if unknown."
     )
-    status: str = Field(description="New orders start as 'pending'.")
+    total_value: float | None = Field(default=None, description="quantity x unit_price, EUR.")
+    required_approver: str | None = Field(
+        default=None,
+        description="'none', 'warehouse_manager' or 'operations_director', from the policy.",
+    )
+    status: str = Field(
+        description="'draft' (waiting for a person to approve), 'approved' or 'rejected'."
+    )
     supplier_name: str | None = None
     created_at: str

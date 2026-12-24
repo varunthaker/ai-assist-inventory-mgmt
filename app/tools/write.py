@@ -8,6 +8,7 @@ from typing import Annotated
 from pydantic import Field
 
 from app.db import get_supabase
+from app.domain.approval import check_order
 from app.tools.errors import ToolError
 from app.tools.types import PurchaseOrder
 
@@ -21,10 +22,11 @@ def create_purchase_order(
     calling it: (1) call search_procurement_policy for the ordering rules -- approval
     limits, approved suppliers, emergency orders, ordering rules -- and follow them; (2)
     check the supplier's minimum order quantity with check_supplier_lead_time (the
-    quantity must be at least that); (3) get the unit price with get_stock_level, work
-    out the order value (quantity x unit price) and tell the user which approval the
-    policy requires for that value. Returns the new order's id, SKU, quantity, unit
-    price and status (new orders start as 'pending').
+    quantity must be at least that). Returns the new order's id, SKU, quantity, unit
+    price, total value (EUR) and required_approver -- both calculated from the policy's
+    limits; report them as given. Orders a supplier on trial or probation may not
+    receive are refused. New orders are drafts ('draft'): a person must approve them
+    before they are placed, so tell the user the order is waiting for approval.
     """
     sku = sku.strip().upper()
     if quantity <= 0:
@@ -34,7 +36,7 @@ def create_purchase_order(
     try:
         product = (
             client.table("products")
-            .select("sku, name, unit, unit_price, suppliers(name, min_order_qty)")
+            .select("sku, name, unit, unit_price, suppliers(name, min_order_qty, status)")
             .eq("sku", sku)
             .limit(1)
             .execute()
@@ -54,12 +56,22 @@ def create_purchase_order(
             f"order quantity of {min_qty}. No order was created."
         )
 
+    # Value and required approver come from code (app/domain/approval.py),
+    # so the stored order and the agent's answer agree with the policy.
+    order_values: dict = {"sku": sku, "quantity": quantity}
+    if row["unit_price"] is not None:
+        total = round(quantity * float(row["unit_price"]), 2)
+        check = check_order(total, (supplier or {}).get("status") or "approved")
+        if not check.allowed:
+            raise ToolError(" ".join(check.reasons) + " No order was created.")
+        order_values |= {
+            "unit_price": row["unit_price"],
+            "total_value": total,
+            "required_approver": check.required_approver,
+        }
+
     try:
-        result = (
-            client.table("purchase_orders")
-            .insert({"sku": sku, "quantity": quantity})
-            .execute()
-        )
+        result = client.table("purchase_orders").insert(order_values).execute()
     except Exception as exc:  # noqa: BLE001
         raise ToolError(f"Could not create order: {type(exc).__name__}: {exc}") from exc
 
@@ -71,6 +83,8 @@ def create_purchase_order(
         quantity=order["quantity"],
         unit=row["unit"],
         unit_price=row["unit_price"],
+        total_value=order.get("total_value"),
+        required_approver=order.get("required_approver"),
         status=order["status"],
         supplier_name=(supplier or {}).get("name"),
         created_at=order["created_at"],
