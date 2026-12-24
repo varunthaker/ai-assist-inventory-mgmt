@@ -151,7 +151,7 @@ def _loop(
         )
         input_tokens += reply.input_tokens
         output_tokens += reply.output_tokens
-        budget.add(reply.input_tokens + reply.output_tokens)
+        budget.add(reply.input_tokens, reply.output_tokens)
         new_messages.append(reply.to_message())
 
         if not reply.tool_calls:  # an answer, no more tools: done

@@ -154,6 +154,7 @@ Run these once, in order. All are safe to re-run.
 | `sql/add_unit_price.sql` | `products.unit_price` (EUR) with sample prices |
 | `sql/sales_and_forecasts.sql` | `sales_history` (daily sales per SKU) and `forecasts` |
 | `sql/replenishment_fields.sql` | `reorder_point` and `safety_stock` (set per product) on `products`; `status` and `review_period_days` on `suppliers` |
+| `sql/token_usage.sql` | `token_usage`: tokens and cost of every `/chat` request, for the daily spending limit |
 | `sql/purchase_order_workflow.sql` | order statuses `draft` / `approved` / `rejected`, price, value, required approver, decision fields; converts existing `pending` orders to `draft` |
 
 Then load the demo data (suppliers, products and 12 months of generated daily
@@ -183,6 +184,8 @@ means changing that number, recreating the table and re-uploading every PDF.
 | `OPENAI_REASONING_EFFORT` | no | Reasoning models only. **`none` for gpt-5.x** (tools + reasoning aren't allowed on the chat API), **`low` for Groq gpt-oss-20b** (see Troubleshooting) |
 | `EMBEDDING_API_KEY` | for documents | **OpenAI** key for embeddings — separate because Groq has no embeddings |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` | no | Default `text-embedding-3-small` / `1536`; must match the SQL |
+| `DAILY_COST_LIMIT_USD` | no | Default `0.10`. Once today's LLM cost (UTC day, all requests and agents) reaches it, `/chat` answers 429 until tomorrow. `0` = no limit |
+| `PRICE_INPUT_PER_M` / `PRICE_OUTPUT_PER_M` | no | Price per 1M tokens of the chat model, for the cost. Default `0.75` / `4.50` (gpt-5.4-mini) |
 | `LOG_LEVEL` | no | `DEBUG`, `INFO` (default), `WARNING` or `ERROR` — see [Logging](#logging) |
 | `CORS_ORIGINS` | no | Browser origins allowed to call the API. Default: the Vite dev server, `http://localhost:5173` and `http://127.0.0.1:5173` |
 
@@ -291,6 +294,11 @@ curl -X POST http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
   marks failed attempts (e.g. a guessed SKU that doesn't exist), which the agent
   usually retries.
 - HTTP 503 with the reason if the LLM key is missing or the LLM call fails.
+- HTTP 429 once the **daily spending limit** is reached (`DAILY_COST_LIMIT_USD`,
+  default USD 0.10): each request's input and output tokens, across all agents,
+  are priced and stored in `token_usage`, and today's total is checked before
+  the next request. About 30 questions or 6 order runs a day at the default.
+  Embeddings for the policy search are not counted (a fraction of a cent).
 
 ### `GET /chat/tools`
 

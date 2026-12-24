@@ -12,6 +12,7 @@ loop, tools and memory come from the harness.
 """
 
 import threading
+from functools import partial
 
 from starlette.concurrency import run_in_threadpool
 
@@ -19,10 +20,12 @@ from app.agents.llm import make_llm
 from app.agents.types import AgentReply, ToolCall
 from app.agents.workflows import plan_orders_tool
 from app.harness.agent import Agent
+from app.harness.context import Budget
 from app.harness.memory import ConversationMemory
 from app.harness.tools import ToolBox
 from app.harness.types import Permission
 from app.observability import LogListener
+from app.services import usage
 from app.tools.registry import registry
 
 SYSTEM_PROMPT = (
@@ -109,8 +112,19 @@ async def run_agent(user_message: str, conversation_id: str) -> AgentReply:
     Supabase client), so it runs in a worker thread: a slow LLM call does not
     block other requests.
     """
+    # Daily spending limit: refuse before any LLM call (raises DailyLimitReached).
+    await run_in_threadpool(usage.check_daily_limit)
+
     agent = get_orchestrator()
-    result = await run_in_threadpool(agent.run, user_message, conversation_id)
+    # One budget for the whole request: the orchestrator and every sub-agent
+    # add their tokens to it, so afterwards it holds what the request cost.
+    budget = Budget(MAX_TOKENS)
+    try:
+        result = await run_in_threadpool(
+            partial(agent.run, user_message, conversation_id, budget=budget)
+        )
+    finally:  # also after a failed run: the tokens were spent
+        await run_in_threadpool(usage.record, budget.input_tokens, budget.output_tokens)
     return AgentReply(
         text=result.answer,
         tool_calls=[

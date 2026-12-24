@@ -36,13 +36,18 @@ TEST_REGISTRY = ToolRegistry.from_groups({Permission.READ: [get_stock_level]})
 def chat(monkeypatch):
     """A client whose orchestrator uses the given fake LLM and the test registry."""
 
-    def make(llm):
+    def make(llm, spent_today=0.0):
+        # Usage: no database -- today's cost is given, records go to a list.
+        monkeypatch.setattr(orchestrator.usage, "spent_today", lambda client=None: spent_today)
+        monkeypatch.setattr(orchestrator.usage, "record", lambda i, o, client=None: recorded.append((i, o)))
         monkeypatch.setattr(orchestrator, "make_llm", lambda: llm)
         monkeypatch.setattr(orchestrator, "registry", TEST_REGISTRY)
         monkeypatch.setattr(orchestrator, "_memory", orchestrator.ConversationMemory())
         monkeypatch.setattr(orchestrator, "_orchestrator", None)  # rebuilt with the fakes
         return TestClient(app)
 
+    recorded: list[tuple[int, int]] = []
+    make.recorded = recorded
     return make
 
 
@@ -152,3 +157,25 @@ def test_prompt_says_approval_is_manual_outside_the_chat():
     # ... and the orchestrator really has no tool for it.
     names = orchestrator.orchestrator_tools().names()
     assert not any("approve" in n or "reject" in n for n in names)
+
+
+def test_request_cost_is_recorded_for_all_agents(chat):
+    from dataclasses import replace
+
+    llm = FakeLLM([replace(answer("15 pallets."), input_tokens=3_000, output_tokens=200)])
+    chat(llm).post("/chat", json={"message": "How many pallets?"})
+    assert chat.recorded == [(3_000, 200)]
+
+
+def test_daily_limit_reached_gives_429_without_calling_the_llm(chat):
+    llm = FakeLLM([])  # any LLM call would fail: it has no replies
+    response = chat(llm, spent_today=0.10).post("/chat", json={"message": "Hi"})
+    assert response.status_code == 429
+    assert "daily limit" in response.json()["detail"]
+    assert llm.requests == [] and chat.recorded == []
+
+
+def test_under_the_daily_limit_works(chat):
+    response = chat(FakeLLM([answer("Hi!")]), spent_today=0.0999).post("/chat", json={"message": "Hi"})
+    assert response.status_code == 200
+

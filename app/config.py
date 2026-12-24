@@ -56,6 +56,14 @@ class Settings:
     # CORS the browser blocks a page on another port from reading responses.
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
 
+    # Daily spending limit for the LLM (USD), across all requests and agents:
+    # once today's cost (UTC day) reaches it, /chat answers 429 until tomorrow.
+    # 0 turns the limit off. Prices per 1M tokens of the chat model
+    # (gpt-5.4-mini: input 0.75, output 4.50) -- update them with the model.
+    daily_cost_limit_usd: float = 0.10
+    price_input_per_m: float = 0.75
+    price_output_per_m: float = 4.50
+
     # Log level for our own code: DEBUG, INFO, WARNING or ERROR. Each level
     # also shows the more important ones (DEBUG shows everything).
     log_level: str = "INFO"
@@ -115,4 +123,7 @@ settings = Settings(
         if o.strip()
     ),
     log_level=(os.getenv("LOG_LEVEL") or "INFO").strip().upper(),
+    daily_cost_limit_usd=float(os.getenv("DAILY_COST_LIMIT_USD") or "0.10"),
+    price_input_per_m=float(os.getenv("PRICE_INPUT_PER_M") or "0.75"),
+    price_output_per_m=float(os.getenv("PRICE_OUTPUT_PER_M") or "4.50"),
 )

@@ -113,3 +113,11 @@ def test_without_a_shared_budget_each_run_gets_its_own():
     b = agent(b_llm, max_tokens=10_000)
     a.run("q")
     assert b.run("q").stopped == "answer"  # a's tokens do not count for b
+
+
+def test_budget_keeps_input_and_output_apart():
+    budget = Budget(None)
+    llm = FakeLLM([replace(ask(call("c1", "whoami", "{}")), input_tokens=1_000, output_tokens=50),
+                   replace(answer("done"), input_tokens=1_200, output_tokens=30)])
+    agent(llm).run("q", budget=budget)
+    assert (budget.input_tokens, budget.output_tokens, budget.used) == (2_200, 80, 2_280)

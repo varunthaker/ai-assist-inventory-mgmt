@@ -10,6 +10,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, status
 
 from app.agents.orchestrator import orchestrator_tools, run_agent
+from app.services.usage import DailyLimitReached
 from app.routes.types import ChatRequest, ToolCallInfo, ChatResponse
 
 router = APIRouter(tags=["chat"])
@@ -25,6 +26,8 @@ async def chat(request: ChatRequest) -> ChatResponse:
     conversation_id = request.conversation_id or str(uuid.uuid4())
     try:
         answer = await run_agent(request.message, conversation_id)
+    except DailyLimitReached as exc:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - surface the cause to the caller
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

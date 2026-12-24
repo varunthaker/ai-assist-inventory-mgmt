@@ -30,13 +30,22 @@ class Budget:
     One object is shared, not copied: every loop that gets it adds its tokens
     here, so a sub-agent's tokens count against the same limit. limit=None
     means no limit. Agents run one after another, so no lock is needed.
+
+    Input and output are kept apart because they are priced differently: the
+    totals of a request are what its cost is calculated from.
     """
 
     limit: int | None = None
-    used: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
-    def add(self, tokens: int) -> None:
-        self.used += tokens
+    def add(self, input_tokens: int, output_tokens: int = 0) -> None:
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
+
+    @property
+    def used(self) -> int:
+        return self.input_tokens + self.output_tokens
 
     @property
     def exhausted(self) -> bool:
