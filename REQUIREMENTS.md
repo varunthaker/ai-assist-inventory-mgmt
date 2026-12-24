@@ -58,8 +58,8 @@ How it is built:
   `tool_calls: [{name, args, result, error}]`. CORS enabled for the Vite dev
   server (`CORS_ORIGINS`). Frontend: plain React (no CopilotKit / AG-UI).
 - ~~Conversation memory~~ — **done (in RAM)**: `/chat` takes/returns
-  `conversation_id`; LangGraph `InMemorySaver`. Keeps the last 5 questions
-  (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers/tool calls. Lost on
+  `conversation_id`; own `ConversationMemory` (`harness/memory.py`). Keeps the
+  last 5 questions (`MAX_QUESTIONS`) with their answers/tool calls. Lost on
   restart. Later maybe: persist in Supabase, summarise long histories.
 - Auth on `/chat`, `/documents` — **deferred, maybe not needed**: the
   project runs locally. Required only if exposed publicly (e.g. ngrok).
@@ -80,4 +80,7 @@ and order review agent.
   `app/domain/` with tests; `get_demand_forecast` tool. (A calculated
   reorder point / safety stock from forecast errors was tried and dropped
   for simplicity -- a possible later improvement.)
-- Step 3 — next: own agent harness. Then the new agents.
+- Step 3 — **in progress** (branch `step3-harness`): own agent harness
+  (`app/harness/`), orchestrator moved onto it; planner and review agents and
+  the `plan_orders` workflow. Left: remove LangChain. Details:
+  [docs/PLAN.md](docs/PLAN.md#agents).
