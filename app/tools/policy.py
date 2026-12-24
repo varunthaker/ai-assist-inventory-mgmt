@@ -1,4 +1,4 @@
-"""POLICY tool: semantic search over uploaded procurement policy / SOP PDFs (RAG)."""
+"""Policy search (permission READ): semantic search over uploaded policy / SOP PDFs (RAG)."""
 
 from typing import Annotated
 

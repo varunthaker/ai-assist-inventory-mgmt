@@ -7,8 +7,8 @@ documents). Built in two parts.
 
 ## Part 1 — Tools (structured data)
 
-Plain Python functions in `app/tools/`, grouped by permission (read, policy,
-write), backed by the Supabase tables (`suppliers`, `products`,
+Plain Python functions in `app/tools/`, grouped by permission (read, write),
+backed by the Supabase tables (`suppliers`, `products`,
 `purchase_orders`). MCP was used here first and removed on 2026-12-13: only
 our own agents call the tools, so the extra server hop was not needed.
 
@@ -58,7 +58,7 @@ How it is built:
   `tool_calls: [{name, args, result, error}]`. CORS enabled for the Vite dev
   server (`CORS_ORIGINS`). Frontend: plain React (no CopilotKit / AG-UI).
 - ~~Conversation memory~~ — **done (in RAM)**: `/chat` takes/returns
-  `conversation_id`; LangGraph `InMemorySaver`. Keeps the last 10 questions
+  `conversation_id`; LangGraph `InMemorySaver`. Keeps the last 5 questions
   (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers/tool calls. Lost on
   restart. Later maybe: persist in Supabase, summarise long histories.
 - Auth on `/chat`, `/documents` — **deferred, maybe not needed**: the

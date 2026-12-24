@@ -14,7 +14,7 @@ manual planner run; there is no scheduled job.
 - **Agents:** orchestrator (chat), replenishment planner, order review agent,
   and later a forecasting agent.
 - **No MCP:** tools are plain Python functions, grouped by permission
-  (read, policy, write).
+  (read, write).
 - **Numbers come from code:** forecasts, order quantities, order values and
   required approvers are calculated in `app/domain/`, never by the LLM.
 - **Only a human approves orders**, through an endpoint, not through chat.
@@ -30,6 +30,7 @@ manual planner run; there is no scheduled job.
 | `purchase_orders`: status + review_notes | Also `unit_price`, `total_value`, `required_approver`, `created_by`, `decided_by`, `decided_at`, `reject_reason` | Needed for the approval endpoints and the policy rules |
 | — | `suppliers.status` (approved / trial / probation), `suppliers.review_period_days` | The policy limits for trial/probation suppliers can be enforced in code; the review period is part of the order quantity |
 | Four agents built together | Orchestrator + planner + reviewer first, forecasting agent after | Smaller first multi-agent version; the forecasting agent is now judgement only |
+| Three permission groups: read, policy, write | **Two: read and write** (policy search is a read) | A permission says what can go wrong; only writing is risky |
 | Own harness (implied) | LangChain agent kept for now; own harness is step 3 | Build the data and rules first, so the harness has real work to run |
 | — | Logging of every agent turn (`app/observability/`) | See each LLM call and tool call; Langfuse can be added later to the same hook |
 
@@ -117,9 +118,9 @@ safety stock 20, reorder point 33. Horizon 12 days → forecast 30.
 
 | Agent | Tool groups | Job |
 |---|---|---|
-| Orchestrator (exists) | read, policy, write | Talks to the user, hands work to the others |
+| Orchestrator (exists) | read, write | Talks to the user, hands work to the others |
 | Replenishment planner | read, write (drafts only) | Runs the ordering logic, creates draft orders, explains why |
-| Order review | read, policy | Checks drafts against the policy text, writes `review_notes`; cannot write orders |
+| Order review | read | Checks drafts against the policy text and returns its notes; the workflow code saves them as `review_notes`. Cannot write anything itself |
 | Forecasting (later) | read | Judgement on the forecast: trends, uncertainty, "the reorder point may be too low"; changes nothing |
 
 No agent can approve an order.

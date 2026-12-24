@@ -1,6 +1,6 @@
 """Orchestrator agent: the chat agent behind POST /chat.
 
-A single LangChain agent with every tool group (read, policy, write). It is
+A single LangChain agent with every tool group (read, write). It is
 the agent the user talks to; later agents (forecasting, planner, reviewer)
 live next to it in app/agents/ and get only the tool groups they need.
 
@@ -58,7 +58,7 @@ _memory = InMemorySaver()
 
 # How many user questions a conversation remembers, counting the current one.
 # Older questions -- with their answers and tool calls -- are forgotten.
-MAX_QUESTIONS = 10
+MAX_QUESTIONS = 5
 
 
 @before_model

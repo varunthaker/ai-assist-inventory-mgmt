@@ -22,7 +22,7 @@ One process on port 8000 serves everything:
 ```
                  ┌────────────────────── FastAPI (port 8000) ──────────────────────┐
  React app ────► │ POST /chat ─► orchestrator agent (LangChain) ─► tools            │
- (other repo)    │                     ▲                           read / policy / write
+ (other repo)    │                     ▲                           read / write
                  │                     │ LLM (OpenAI / Groq)              │        │
                  │ POST /documents ─► RAG pipeline                        │        │
                  └──────────────────────────┬─────────────────────────────┼────────┘
@@ -31,9 +31,10 @@ One process on port 8000 serves everything:
 ```
 
 Tools are plain Python functions in `app/tools/`, grouped by permission:
-**read** (look at data), **policy** (search policy documents) and **write**
-(change data). Each agent is given only the groups it needs. Today there is
-one agent, the orchestrator behind `/chat`, which gets all three. The planned
+**read** (look at data and policy documents) and **write** (change data). A
+permission says what can go wrong: reading is harmless, writing is not. Each
+agent is given only the groups it needs. Today there is one agent, the
+orchestrator behind `/chat`, which gets both. The planned
 forecasting, planner and review agents will each get a narrower set.
 
 ## Structure
@@ -49,7 +50,7 @@ ai-asist-warehouse/
 │   │   ├── tooling.py      # wraps tool functions for LangChain (JSON results, errors)
 │   │   └── types.py        # ToolCall, AgentReply
 │   ├── tools/             # plain functions, grouped by permission
-│   │   ├── __init__.py    # READ_TOOLS, POLICY_TOOLS, WRITE_TOOLS, ALL_TOOLS
+│   │   ├── __init__.py    # READ_TOOLS, WRITE_TOOLS, ALL_TOOLS
 │   │   ├── read.py        # list_products, get_stock_level, list_low_stock_items, check_supplier_lead_time
 │   │   ├── policy.py      # search_procurement_policy (RAG)
 │   │   ├── write.py       # create_purchase_order (the only write)
@@ -230,7 +231,7 @@ curl -X POST http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
 
 - **Conversations:** omit `conversation_id` to start a new one; send the
   returned id with follow-ups so "order 20 of those" works. The agent remembers
-  the **last 10 questions** (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers
+  the **last 5 questions** (`MAX_QUESTIONS` in `agents/orchestrator.py`) with their answers
   and tool calls. History is kept in server memory and is **lost on restart**.
 - **`tool_calls`:** the tools called this turn, in order, with their JSON
   results — for rendering tables, order cards and citations. `error: true`
@@ -240,8 +241,8 @@ curl -X POST http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
 
 ### `GET /chat/tools`
 
-The tools the agent can use, with their permission group (`read`, `policy`,
-`write`) — no LLM call.
+The tools the agent can use, with their permission group (`read` or `write`)
+— no LLM call.
 
 ### Documents (RAG)
 
@@ -333,9 +334,10 @@ files.
 
 ### Adding a tool
 
-1. Write the function in the file for its permission (`read.py`, `policy.py`
-   or `write.py`).
-2. Add it to that group's list in `app/tools/__init__.py`.
+1. Write the function in the file for its topic (`read.py`, `policy.py` or
+   `write.py`).
+2. Add it to its permission's list (`READ_TOOLS` or `WRITE_TOOLS`) in
+   `app/tools/__init__.py`.
 3. Save — `--reload` restarts the server. `curl http://127.0.0.1:8000/chat/tools`
    lists it.
 
