@@ -9,8 +9,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, status
 
-from app.agents.orchestrator import run_agent
-from app.tools.registry import registry
+from app.agents.orchestrator import orchestrator_tools, run_agent
 from app.routes.types import ChatRequest, ToolCallInfo, ChatResponse
 
 router = APIRouter(tags=["chat"])
@@ -50,8 +49,9 @@ def tools() -> dict:
 
     Useful for checking a newly added tool without spending an LLM call.
     """
+    box = orchestrator_tools()
     listed = [
         {"name": t.name, "permission": t.permission.value, "description": t.description}
-        for t in registry.all()
+        for t in (box.get(name) for name in box.names())
     ]
     return {"count": len(listed), "tools": listed}

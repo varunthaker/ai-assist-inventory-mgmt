@@ -11,9 +11,11 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
 import app.agents.orchestrator as orchestrator
+import app.agents.workflows as workflows
 from app.harness.tools import ToolRegistry
 from app.harness.types import LLMReply, Permission
 from app.main import app
+from tests.agents.test_workflows import FAKE_TOOLS, planner_replies
 from tests.harness.fakes import FakeLLM, answer, ask, call
 
 
@@ -96,13 +98,44 @@ def test_llm_failure_gives_503(chat):
     assert "ConnectionError: API down" in response.json()["detail"]
 
 
-def test_chat_tools_lists_the_registry():
+def test_chat_tools_lists_the_orchestrators_tools():
     body = TestClient(app).get("/chat/tools").json()
-    assert body["count"] == 8
     permissions = {t["name"]: t["permission"] for t in body["tools"]}
-    assert permissions["create_purchase_order"] == "write"
+    # The 7 READ tools + the plan_orders workflow; no create_purchase_order.
+    assert body["count"] == 8
+    assert "create_purchase_order" not in permissions
+    assert permissions["plan_orders"] == "write"
     assert permissions["search_procurement_policy"] == "read"
     assert all(t["description"] for t in body["tools"])
+
+
+def test_orchestrator_cannot_write_but_can_plan_orders():
+    box = orchestrator.orchestrator_tools()
+    assert "plan_orders" in box.names()
+    assert "get_replenishment_plan" in box.names()
+    result = box.execute("create_purchase_order", '{"sku": "PAL-STD-001", "quantity": 37}')
+    assert result.error and "not available to this agent" in result.content
+
+
+def test_chat_runs_the_plan_orders_workflow(chat, monkeypatch):
+    sub_llm = FakeLLM(planner_replies("BOX") + [answer("OK - within limits.")])
+    saved = {}
+    monkeypatch.setattr(workflows, "make_llm", lambda: sub_llm)
+    monkeypatch.setattr(workflows, "registry", FAKE_TOOLS)
+    monkeypatch.setattr(workflows, "save_review_notes", lambda oid, notes: saved.update({oid: notes}) or True)
+
+    llm = FakeLLM([ask(call("c1", "plan_orders", "{}")), answer("1 draft waiting for approval.")])
+    body = chat(llm).post("/chat", json={"message": "Order what we need"}).json()
+
+    assert body["reply"] == "1 draft waiting for approval."
+    [tool_call] = body["tool_calls"]  # the orchestrator's own calls only
+    assert tool_call["name"] == "plan_orders" and tool_call["error"] is False
+    [draft] = tool_call["result"]["drafts"]
+    assert (draft["order_id"], draft["review_notes"]) == ("po-box", "OK - within limits.")
+    assert saved == {"po-box": "OK - within limits."}
+    # The orchestrator saw plan_orders but not create_purchase_order.
+    offered = {t["function"]["name"] for t in llm.requests[0]["tools"]}
+    assert "plan_orders" in offered and "create_purchase_order" not in offered
 
 
 def test_orchestrator_has_a_token_budget(chat):

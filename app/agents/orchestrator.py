@@ -1,11 +1,13 @@
 """Orchestrator agent: the chat agent behind POST /chat.
 
 Defined as configuration of the harness Agent (app/harness/agent.py): a
-prompt, its permissions, its LLM, a step limit and conversation memory. The
+prompt, its permissions (READ, plus the plan_orders workflow as a single
+extra tool -- no WRITE), its LLM, limits and conversation memory. The
 loop, tools and memory are the harness's; nothing here is LangChain.
 
     /chat -> run_agent() -> orchestrator.run()  (in a worker thread)
           -> loop: LLM -> tools -> LLM ... -> answer
+                   (plan_orders -> planner -> reviewer per draft, app/agents/workflows.py)
           -> AgentReply (reply text + tool calls for the frontend)
 """
 
@@ -15,8 +17,10 @@ from starlette.concurrency import run_in_threadpool
 
 from app.agents.llm import make_llm
 from app.agents.types import AgentReply, ToolCall
+from app.agents.workflows import plan_orders_tool
 from app.harness.agent import Agent
 from app.harness.memory import ConversationMemory
+from app.harness.tools import ToolBox
 from app.harness.types import Permission
 from app.observability import LogListener
 from app.tools.registry import registry
@@ -27,21 +31,30 @@ SYSTEM_PROMPT = (
     "rather than guessing or inventing product information. Present results "
     "clearly and concisely; use a short table or list when showing several "
     "products. If a tool returns no rows, say the inventory is empty rather "
-    "than making up products. Never create, change or delete anything (such "
-    "as placing an order) unless the user explicitly asks for it. Before "
-    "creating or changing anything, first search the company policies for the "
-    "rules that apply (for orders: minimum quantities, approval limits, "
-    "approved suppliers, emergency rules), follow them, and tell the user which "
-    "rules apply. If a rule cannot be checked with the available data (for "
-    "example an approval limit based on order value when prices are unknown), "
-    "say so plainly instead of assuming it is met. If a tool "
+    "than making up products. "
+    "You cannot create or change orders yourself. For 'what should we order?' "
+    "use get_replenishment_plan, which only suggests. Only when the user "
+    "explicitly asks to order or restock, call plan_orders: it creates the "
+    "draft orders the ordering rules calculate and has each one reviewed "
+    "against the policies. Report each draft's product, quantity, value, "
+    "required approver and review notes (point out any CONCERN), and the "
+    "products that got no order and why. Always say the orders are drafts "
+    "waiting for a person to approve them; never call them approved or placed. "
+    "If the user asks for a specific order the plan does not suggest, explain "
+    "that orders come from the ordering rules and a person can create or "
+    "change orders outside the chat. "
+    "If a rule cannot be checked with the available data, say so plainly "
+    "instead of assuming it is met. If a tool "
     "returns an error, tell the user what went wrong. When an answer is based "
     "on a document, cite it in plain text as (file name, p. N), e.g. "
     "(procurement-policy.pdf, p. 2); if no relevant passage is found, say so "
     "instead of guessing."
 )
 
-PERMISSIONS = {Permission.READ, Permission.WRITE}
+# READ only: the orchestrator cannot write. Orders go through the plan_orders
+# workflow (planner -> reviewer), granted as a single extra tool.
+PERMISSIONS = {Permission.READ}
+EXTRA_TOOLS = [plan_orders_tool]
 MAX_STEPS = 8
 # Token budget per turn. A normal turn uses 2-5k; this only stops runaways.
 MAX_TOKENS = 50_000
@@ -74,8 +87,14 @@ def get_orchestrator() -> Agent:
                     max_tokens=MAX_TOKENS,
                     memory=_memory,
                     listeners=[LogListener()],  # logs every LLM call and tool call
+                    extra_tools=EXTRA_TOOLS,
                 )
     return _orchestrator
+
+
+def orchestrator_tools() -> ToolBox:
+    """The orchestrator's tools, without building it (no LLM or API key needed)."""
+    return registry.toolbox(PERMISSIONS, extra=EXTRA_TOOLS)
 
 
 async def run_agent(user_message: str, conversation_id: str) -> AgentReply:
