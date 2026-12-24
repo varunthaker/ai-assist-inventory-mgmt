@@ -1,0 +1,170 @@
+# Demand to purchasing agent plan
+
+Updated version of the original plan ("Demand to purchasing agent plan
+(simple)", 10 Dec 2026), with the decisions made while building steps 1 and 2.
+
+## Summary
+
+The warehouse assistant becomes a small multi-agent system that goes from
+demand forecast to an approved purchase order. Work starts from chat or a
+manual planner run; there is no scheduled job.
+
+- **Scope:** forecast → replenishment plan → policy review → human approval →
+  purchase order. Production planning is out.
+- **Agents:** orchestrator (chat), replenishment planner, order review agent,
+  and later a forecasting agent.
+- **No MCP:** tools are plain Python functions, grouped by permission
+  (read, policy, write).
+- **Numbers come from code:** forecasts, order quantities, order values and
+  required approvers are calculated in `app/domain/`, never by the LLM.
+- **Only a human approves orders**, through an endpoint, not through chat.
+- **No frontend yet:** test with FastAPI's `/docs` page.
+
+## Changes from the original plan
+
+| Original plan | Now | Why |
+|---|---|---|
+| Reorder point calculated: ROP = d̄·L + SS, SS = 1.65·σ·√L | **Reorder point and safety stock are fixed values per product**, set by hand | The statistics (σ, backtest, service level) made the model hard to follow and explain; the focus is agents. Calculating them is a possible later improvement. |
+| `products.reorder_threshold` | Replaced by `reorder_point` + `safety_stock` | Same idea, clearer names; safety stock is now an explicit value |
+| `forecasts`: sku, date, quantity, model, created_at | As planned | — |
+| `purchase_orders`: status + review_notes | Also `unit_price`, `total_value`, `required_approver`, `created_by`, `decided_by`, `decided_at`, `reject_reason` | Needed for the approval endpoints and the policy rules |
+| — | `suppliers.status` (approved / trial / probation), `suppliers.review_period_days` | The policy limits for trial/probation suppliers can be enforced in code; the review period is part of the order quantity |
+| Four agents built together | Orchestrator + planner + reviewer first, forecasting agent after | Smaller first multi-agent version; the forecasting agent is now judgement only |
+| Own harness (implied) | LangChain agent kept for now; own harness is step 3 | Build the data and rules first, so the harness has real work to run |
+| — | Logging of every agent turn (`app/observability/`) | See each LLM call and tool call; Langfuse can be added later to the same hook |
+
+## Ordering logic
+
+Every number here comes from code (`app/domain/`, run by
+`app/services/replenishment.py`). Agents explain and draft; they never
+calculate.
+
+### Inputs
+
+| Value | Source | Changes? |
+|---|---|---|
+| Stock on hand | `products.quantity` | with stock movements |
+| Reorder point | `products.reorder_point`, set by hand | fixed |
+| Safety stock | `products.safety_stock`, set by hand | fixed |
+| Lead time | `suppliers.lead_time_days` | fixed |
+| Review period | `suppliers.review_period_days` (how often stock is checked) | fixed |
+| Minimum order quantity | `suppliers.min_order_qty` | fixed |
+| Forecast | `sales_history` → weekday moving average | **the only dynamic number** |
+
+### Forecast
+
+The forecast for a future day is the average of the **last 8 same weekdays**:
+a Monday is forecast from the last 8 Mondays, a Tuesday from the last 8
+Tuesdays, and so on. This keeps the weekly pattern (busy weekdays, quiet
+weekends). It needs the last 8 weeks (56 days) of sales; missing days count
+as 0 sold. `python -m scripts.update_forecasts` saves the next 28 days per
+product.
+
+### The rules
+
+```
+1. On hand          products.quantity
+2. On order         draft orders + approved orders younger than the lead time
+                    (older approved orders are assumed delivered; rejected never count)
+3. Order needed?    on hand + on order < reorder point
+4. Horizon          lead time + review period   (the order must last until the
+                                                 next order can arrive)
+5. Forecast         sum of the daily forecasts over the horizon
+6. Quantity         forecast + safety stock − on hand − on order
+7. Minimum          at least the supplier's minimum order quantity (0 if step 3 says no)
+8. Value            quantity × unit price
+9. Approver         ≤ EUR 1,000 none · ≤ EUR 5,000 Warehouse Manager · above: Operations Director
+10. Supplier limit  trial: max EUR 2,500 per order · probation: max EUR 1,000
+```
+
+A sensible reorder point is the demand during the lead time plus the safety
+stock (e.g. 2.5/day × 5 days + 20 ≈ 33). Then, when demand matches the
+forecast, stock never falls below the safety stock; on a busy week the safety
+stock is what prevents running out.
+
+### Worked example
+
+2.5 sold per day, lead time 5 days, review period 7 days, minimum order 10,
+safety stock 20, reorder point 33. Horizon 12 days → forecast 30.
+
+| On hand | On order | Order needed? | Quantity |
+|---|---|---|---|
+| 40 | 0 | 40 ≥ 33 → no | 0 |
+| 25 | 0 | 25 < 33 → yes | 30 + 20 − 25 = **25** |
+| 25 | 20 (draft) | 45 ≥ 33 → no | 0 (already covered) |
+| 32 | 0 | 32 < 33 → yes | 30 + 20 − 32 = **18** (≥ 10) |
+
+### Demo data today
+
+| Product | Stock | Reorder point | Safety stock | Order now | EUR | Approver |
+|---|---|---|---|---|---|---|
+| Euro pallets | 15 | 35 | 10 | 37 | 462.50 | none |
+| Boxes | 40 | 120 | 20 | 225 | 270.00 | none |
+| Hi-vis vests | 8 | 16 | 6 | 30 (needs ~18, supplier minimum 30) | 207.00 | none |
+| Packing tape | 120 | 105 | 20 | — | | |
+| Gloves | 200 | 90 | 15 | — | | |
+
+## Agents
+
+```
+                 Orchestrator (chat with the user)
+              ┌──────────┼──────────┐
+       Forecasting     Planner     Review
+       (judgement)   (drafts PO)  (checks policy)
+                                       ↓
+                              Person approves (endpoint)
+```
+
+| Agent | Tool groups | Job |
+|---|---|---|
+| Orchestrator (exists) | read, policy, write | Talks to the user, hands work to the others |
+| Replenishment planner | read, write (drafts only) | Runs the ordering logic, creates draft orders, explains why |
+| Order review | read, policy | Checks drafts against the policy text, writes `review_notes`; cannot write orders |
+| Forecasting (later) | read | Judgement on the forecast: trends, uncertainty, "the reorder point may be too low"; changes nothing |
+
+No agent can approve an order.
+
+## Data
+
+| Table | Contents |
+|---|---|
+| `sales_history` | sale_date, sku, quantity — one row per product per day (12 months, generated) |
+| `forecasts` | sku, forecast_date, quantity, model, created_at |
+| `products` | + `reorder_point`, `safety_stock` (fixed per product) |
+| `suppliers` | + `status` (approved / trial / probation), `review_period_days` |
+| `purchase_orders` | status draft / approved / rejected; `unit_price`, `total_value`, `required_approver`, `review_notes`, `created_by`, `decided_by`, `decided_at`, `reject_reason`. The database enforces: decided orders have `decided_at`, rejected orders have a reason. |
+
+## API endpoints
+
+| Endpoint | Purpose | Status |
+|---|---|---|
+| `POST /chat` | Orchestrator agent | done |
+| `/documents` | Policy PDFs for RAG | done |
+| `POST /planner/run` | Update forecasts, run the planner on demand | step 4 |
+| `GET /purchase-orders?status=draft` | Approval inbox | step 4 |
+| `POST /purchase-orders/{id}/approve` | The only path to a real order | step 4 |
+| `POST /purchase-orders/{id}/reject` | Reject with a reason | step 4 |
+| `GET /forecasts/{sku}` | Forecast for one SKU | step 4 (the chat tool `get_demand_forecast` exists) |
+| `POST /sales/upload` | Upload sales (CSV), then update forecasts | step 4 |
+
+## Steps
+
+| Step | Contents | Status |
+|---|---|---|
+| 1 | Remove MCP; tools as plain functions grouped by permission; `types.py` per folder; logging of every agent turn | **done** (merged) |
+| 2 | Sales history, forecasts, order workflow tables; ordering rules in `app/domain/` with tests; forecast tool | **done** (branch `step2-data-and-formulas`) |
+| 3 | Own agent harness: agent loop, tool permissions per agent, step and cost limits, tracing; orchestrator moved onto it | next |
+| 4 | Planner + review agents, planner and approval endpoints, sales upload, user roles for approval | |
+| 5 | Forecasting agent | |
+| 6 | Langfuse tracing; deploy | |
+
+## Open questions
+
+| Question | Answer |
+|---|---|
+| Real or generated sales history, how many months? | **Generated, 12 months** (decided). Real data can replace it via the upload. |
+| Which approval limits can be enforced in code? | **Approval limits by value and the trial/probation supplier limits** (done). Emergency purchases and order splitting need judgement: review agent. |
+| Same LLM for every agent, or a stronger one for review? | open |
+| Who may approve: accounts and roles? | open — needed for the approve endpoint (step 4) |
+| Products with little or no sales history? | open — not ordered today; options: manual reorder point only, or flag for a person |
+| Hosting platform for deploy? | open |
